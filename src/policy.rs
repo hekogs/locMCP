@@ -300,6 +300,37 @@ impl Workspace {
             relative.to_str().ok_or("Invalid path")?.to_owned(),
         ))
     }
+    #[cfg(windows)]
+    fn workspace_suffix<'a>(root: &Path, path: &'a Path) -> Option<&'a Path> {
+        if let Ok(relative) = path.strip_prefix(root) {
+            return Some(relative);
+        }
+        // TEMP can contain short names or different casing. Check each alias
+        // against the trusted directory, leaving the (possibly new) leaf alone.
+        let mut input = path.components();
+        let mut expected = PathBuf::new();
+        for part in root.components() {
+            let supplied = input.next()?;
+            if supplied != part {
+                let (Component::Normal(name), Component::Normal(_)) = (supplied, part) else {
+                    return None;
+                };
+                let text = name.to_str()?;
+                if text.contains(':') || text.ends_with(['.', ' ']) {
+                    return None;
+                }
+                let candidate = expected.join(name);
+                if !safe_meta(&candidate).ok()?.is_dir()
+                    || fs::canonicalize(candidate).ok()?
+                        != fs::canonicalize(expected.join(part)).ok()?
+                {
+                    return None;
+                }
+            }
+            expected.push(part);
+        }
+        Some(input.as_path())
+    }
     pub(crate) fn target_for_mode(&self, mode: Mode, path: &str) -> Result<(Self, String)> {
         if path.len() > 4096 {
             return Err("Path too long".into());
@@ -316,9 +347,8 @@ impl Workspace {
             }
             let ordinary = self.root.to_str().ok_or("Non-Unicode workspace")?;
             let ordinary = ordinary.strip_prefix(r"\\?\").unwrap_or(ordinary);
-            let relative = Path::new(path)
-                .strip_prefix(ordinary)
-                .map_err(|_| "Path outside workspace")?;
+            let relative = Self::workspace_suffix(Path::new(ordinary), Path::new(path))
+                .ok_or("Path outside workspace")?;
             return Ok((
                 self.clone(),
                 relative.to_str().ok_or("Invalid path")?.to_owned(),
@@ -538,6 +568,34 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn absolute_workspace_aliases() {
+        let dir = std::env::temp_dir().join(format!("locmcp-case-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        let ws = Workspace::open(&dir).unwrap();
+        let alias = dir.with_file_name(dir.file_name().unwrap().to_ascii_uppercase());
+        if alias.is_dir() {
+            let path = alias.join("new.txt");
+            let (target, relative) = ws
+                .target_for_mode(Mode::Write, path.to_str().unwrap())
+                .unwrap();
+            assert_eq!(relative, "new.txt");
+            target.create(Mode::Write, &relative, "ok").unwrap();
+            assert_eq!(ws.read("new.txt").unwrap(), "ok");
+        }
+        let sibling = dir.with_extension("other");
+        fs::create_dir(&sibling).unwrap();
+        for path in [sibling.join("file.txt"), alias.join(r"..\file.txt")] {
+            assert!(
+                ws.target_for_mode(Mode::Read, path.to_str().unwrap())
+                    .and_then(|(target, relative)| target.resolve(&relative, true))
+                    .is_err()
+            );
+        }
+        fs::remove_dir(sibling).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn sensitive_paths_denied_and_hidden() {
         let root = std::env::temp_dir().join(format!("locmcp-sensitive-{}", uuid::Uuid::new_v4()));
