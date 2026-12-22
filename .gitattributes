@@ -1,0 +1,2 @@
+# Preserve exact bytes for the SHA-256 checks in ui/src/bundle.rs.
+/vendor/tunnel-client/** -text
