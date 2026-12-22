@@ -799,10 +799,10 @@ impl Process {
 }
 impl Drop for Process {
     fn drop(&mut self) {
-        if self.stop().is_err() {
-            if let Some(temp) = self.temp.take() {
-                std::mem::forget(temp);
-            }
+        if self.stop().is_err()
+            && let Some(temp) = self.temp.take()
+        {
+            std::mem::forget(temp);
         }
     }
 }

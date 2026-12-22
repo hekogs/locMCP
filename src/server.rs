@@ -426,7 +426,11 @@ impl LocalServer {
     }
     #[cfg(windows)]
     fn reset_desktop_profile(&self) {
-        let _profile = self.shared.desktop_profile.lock().unwrap_or_else(|e| e.into_inner());
+        let _profile = self
+            .shared
+            .desktop_profile
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         self.shared.mode_desktop.store(false, Ordering::Release);
         self.shared.desktop_epoch.fetch_add(1, Ordering::AcqRel);
         self.shared.extras.reset();
@@ -445,7 +449,11 @@ impl LocalServer {
             self.shared.workspace.root().to_path_buf(),
             self.shared.mode.clone(),
         )?;
-        let _profile = self.shared.desktop_profile.lock().map_err(|_| "Desktop profile lock unavailable")?;
+        let _profile = self
+            .shared
+            .desktop_profile
+            .lock()
+            .map_err(|_| "Desktop profile lock unavailable")?;
         let mode = self.shared.mode.lock().map_err(|_| "Mode unavailable")?;
         let mut app = self
             .shared

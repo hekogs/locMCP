@@ -354,7 +354,10 @@ pub(super) async fn control(s: Arc<Shared>, req: Value, id: Value) -> Response {
         .is_some_and(|n| n.starts_with("agent_clipboard_"))
         && !s.mode.lock().is_ok_and(|m| *m == Mode::Unlock)
     {
-        return value_reply(id, Err("Clipboard access not approved: Unlock required".into()));
+        return value_reply(
+            id,
+            Err("Clipboard access not approved: Unlock required".into()),
+        );
     }
     let ocr = req["params"]["name"] == "agent_ocr";
     let window_action = req["params"]["name"] == "agent_window_action";

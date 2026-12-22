@@ -389,18 +389,31 @@ fn desktop_profile_permissions_follow_mode_and_revoke() {
     let status = || ok(&s, "policy_status", json!({}));
     let assert_profile = |active: bool, unlock: bool| {
         let v = status();
-        let has = |name| v["available_tools"].as_array().unwrap().contains(&json!(name));
+        let has = |name| {
+            v["available_tools"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(name))
+        };
         assert_eq!(v["monitor_capture_allowed"], active);
         assert_eq!(v["system_surfaces_allowed"], unlock);
         assert_eq!(v["clipboard_allowed"], unlock);
-        assert_eq!(v["desktop_permissions"], json!({
-            "global_pointer": active,
-            "extended_shortcuts": unlock,
-            "cross_window_drag": unlock,
-            "external_close": unlock,
-            "desktop_surfaces": unlock
-        }));
-        for name in ["agent_clipboard_read", "agent_clipboard_write", "agent_clipboard_clear", "agent_surface_open"] {
+        assert_eq!(
+            v["desktop_permissions"],
+            json!({
+                "global_pointer": active,
+                "extended_shortcuts": unlock,
+                "cross_window_drag": unlock,
+                "external_close": unlock,
+                "desktop_surfaces": unlock
+            })
+        );
+        for name in [
+            "agent_clipboard_read",
+            "agent_clipboard_write",
+            "agent_clipboard_clear",
+            "agent_surface_open",
+        ] {
             assert_eq!(has(name), unlock, "{name}");
         }
     };
@@ -417,16 +430,34 @@ fn desktop_profile_permissions_follow_mode_and_revoke() {
         let unlock = mode == Mode::Unlock;
         assert_profile(true, unlock);
         assert!(s.cursor_enabled());
-        assert_eq!(ok(&s, "agent_cursor", json!({"operation":"status"}))["local_enabled"], true);
+        assert_eq!(
+            ok(&s, "agent_cursor", json!({"operation":"status"}))["local_enabled"],
+            true
+        );
         assert!(!other.clipboard_access());
-        assert!(!other.shared.extras.ticket(crate::DesktopPermission::Pointer).active());
+        assert!(
+            !other
+                .shared
+                .extras
+                .ticket(crate::DesktopPermission::Pointer)
+                .active()
+        );
         if !unlock {
             for (tool, args) in [
                 ("agent_surface_open", json!({"surface":"start"})),
-                ("agent_action", json!({"action":"drag_to","scope":"desktop","coordinate_space":"screen","from_x":0,"from_y":0,"x":1,"y":1})),
+                (
+                    "agent_action",
+                    json!({"action":"drag_to","scope":"desktop","coordinate_space":"screen","from_x":0,"from_y":0,"x":1,"y":1}),
+                ),
                 ("agent_surfaces", json!({"scope":"desktop"})),
-                ("agent_app", json!({"operation":"close","pid":12345,"window_id":"invalid"})),
-                ("agent_window_action", json!({"operation":"close","session_id":"unknown"})),
+                (
+                    "agent_app",
+                    json!({"operation":"close","pid":12345,"window_id":"invalid"}),
+                ),
+                (
+                    "agent_window_action",
+                    json!({"operation":"close","session_id":"unknown"}),
+                ),
             ] {
                 assert_eq!(call(&s, tool, args)["isError"], true);
             }
@@ -434,7 +465,10 @@ fn desktop_profile_permissions_follow_mode_and_revoke() {
         // Deliberately invalid arguments exercise routing without sending input or taking screenshots.
         for (tool, args) in [
             ("agent_screenshot", json!({"monitor_id":"unknown"})),
-            ("agent_action", json!({"scope":"desktop","action":"point_click","coordinate_space":"window","x":0,"y":0})),
+            (
+                "agent_action",
+                json!({"scope":"desktop","action":"point_click","coordinate_space":"window","x":0,"y":0}),
+            ),
             ("agent_surface_open", json!({"surface":"unsupported"})),
             ("agent_clipboard_read", json!({"session_id":"unknown"})),
         ] {
@@ -448,7 +482,12 @@ fn desktop_profile_permissions_follow_mode_and_revoke() {
         assert_eq!(s.cursor_enabled(), crate::agent_cursor::enabled());
     }
     s.begin_shutdown();
-    assert!(!s.shared.extras.ticket(crate::DesktopPermission::Pointer).active());
+    assert!(
+        !s.shared
+            .extras
+            .ticket(crate::DesktopPermission::Pointer)
+            .active()
+    );
     drop((s, other));
     for path in [root, other_root] {
         std::fs::remove_dir_all(path).unwrap();

@@ -476,15 +476,14 @@ fn ocr_options(args: &Value) -> Result<(Option<crate::ocr::Region>, Option<&str>
         .map(|value| serde_json::from_value::<crate::ocr::Region>(value.clone()))
         .transpose()
         .map_err(|_| "OCR_INVALID_REGION")?;
-    if let Some(r) = &region {
-        if r.width == 0
+    if let Some(r) = &region
+        && (r.width == 0
             || r.height == 0
             || r.x.checked_add(r.width).is_none_or(|v| v > 4096)
             || r.y.checked_add(r.height).is_none_or(|v| v > 4096)
-            || u64::from(r.width) * u64::from(r.height) > 8_000_000
-        {
-            return Err("OCR_INVALID_REGION".into());
-        }
+            || u64::from(r.width) * u64::from(r.height) > 8_000_000)
+    {
+        return Err("OCR_INVALID_REGION".into());
     }
     let language = match obj.get("language") {
         None => None,
