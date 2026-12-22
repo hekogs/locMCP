@@ -1,0 +1,16 @@
+/target/
+/ui/target/
+/workspace/*
+!/workspace/.gitkeep
+*.log
+.env
+
+/security-audit/
+.env.*
+!.env.example
+
+/Logs/
+**/Logs/
+
+/Developer Log.md
+/releases/

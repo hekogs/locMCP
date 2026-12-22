@@ -1,0 +1,74 @@
+name: Windows CI and dependency security
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 5 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal --component clippy --component rustfmt
+          rustup override set 1.99.1
+      - name: Check formatting
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustfmt --edition 2024 --check src/agent_tools_tests.rs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo fmt --manifest-path ui/Cargo.toml -- --check
+      - name: Core compilation and tests
+        run: |
+          cargo check --locked --all-targets
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --lib -- --test-threads=1
+      - name: Core static analysis
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: GUI static analysis, tests and build
+        run: |
+          cargo clippy --manifest-path ui/Cargo.toml --locked --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path ui/Cargo.toml --locked -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --manifest-path ui/Cargo.toml --locked
+  dependency-security:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal
+          rustup override set 1.99.1
+      - name: Install pinned audit tools
+        run: |
+          cargo install cargo-audit --version 0.23.0 --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo install cargo-deny --version 0.22.3 --locked
+      - name: Audit both lockfiles against current RustSec
+        run: |
+          cargo audit --file Cargo.lock --target-os windows --target-arch x86_64
+          $core = $LASTEXITCODE
+          cargo audit --file ui/Cargo.lock --target-os windows --target-arch x86_64
+          if ($core -ne 0 -or $LASTEXITCODE -ne 0) { exit 1 }
+      - name: Dependency policy
+        if: always()
+        run: |
+          cargo deny --locked --manifest-path Cargo.toml --config deny.toml check
+          $core = $LASTEXITCODE
+          cargo deny --locked --manifest-path ui/Cargo.toml --config deny.toml check
+          if ($core -ne 0 -or $LASTEXITCODE -ne 0) { exit 1 }

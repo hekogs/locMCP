@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>locMCP · История действий</title>
+<style>
+*{box-sizing:border-box}body{font:15px/1.45 system-ui,sans-serif;background:#f2f6fa;color:#17324c;margin:4vh auto;padding:0 3%;max-width:1240px}
+h1{font-size:26px;margin:4px 0}header small{letter-spacing:.08em;font-weight:700;color:#03695e}
+section{background:white;border:1px solid #dbe5ef;border-radius:12px;overflow:auto;margin:18px 0}
+nav{display:flex;gap:10px;flex-wrap:wrap}input,button,select{background:white;color:inherit;font:inherit;border:1px solid #bdd0df;border-radius:7px;padding:8px 12px}input{flex:1;min-width:180px}
+button{cursor:pointer}button:hover{background:#dce8ee}table{border-spacing:0;width:100%;text-align:left;white-space:nowrap;font-variant-numeric:tabular-nums}
+th,td{border-bottom:1px solid #edf1f6;padding:10px 14px}th{background:#17324c;color:white;position:sticky;top:0}tr:hover{background:#f0f9fa}
+td:nth-child(3){font:14px monospace}td:nth-child(5){font-weight:600}.ok{color:#047567}.bad{color:#ae382d}
+.track{min-width:170px;background:#edf2f8;border-radius:4px;height:10px;position:relative}.track i{position:absolute;display:block;height:100%;min-width:3px;background:currentColor;border-radius:4px}
+#history{max-height:65vh}p{color:#44607b}#summary{font-weight:600}
+</style></head><body>
+<header><small>locMCP / WINDOWS</small><h1>История действий</h1>
+<p>Время завершения указано в вашем часовом поясе. На шкале показаны длительность и положение вызова в выбранном интервале.</p></header>
+<nav><input id="query" type="search" aria-label="Название инструмента" placeholder="Поиск по инструменту">
+<select aria-label="Результат" id="status"><option value="">Все результаты</option><option value="true">Успешно</option><option value="false">Ошибки</option></select>
+<select aria-label="Сортировка" id="order"><option value="asc">Сначала ранние</option><option value="desc">Сначала последние</option><option value="slow">Сначала долгие</option></select>
+<button id="reset">Сбросить</button></nav>
+<p id="summary" aria-live="polite"></p><section id="history"><table><thead><tr><th>№</th><th>Завершение</th><th>Инструмент</th><th>Шкала времени</th><th>Результат</th><th>Время, мс</th></tr></thead><tbody></tbody></table></section>
+<p id="note"></p><noscript>Для просмотра локального отчёта включите JavaScript.</noscript>
+<script type="application/json" id="data">__TRACE__</script>
+<script>
+'use strict';
+const byId=id=>document.getElementById(id);
+const data=JSON.parse(byId('data').textContent),query=byId('query'),statusFilter=byId('status'),order=byId('order');
+const time=new Intl.DateTimeFormat('ru-RU',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',fractionalSecondDigits:3});
+byId('note').textContent='Отчёт содержит только метаданные вызовов. Из истории вытеснено записей — '+data.dropped+'.'+(data.has_earlier||data.has_more?' В экспорт попала часть выбранных записей.':'');
+function render(){
+ const items=data.entries.filter(e=>e.tool.toLowerCase().includes(query.value.trim().toLowerCase())&&(!statusFilter.value||String(e.success)===statusFilter.value));
+ items.sort((a,b)=>order.value==='slow'?b.elapsed_ms-a.elapsed_ms:order.value==='desc'?b.seq-a.seq:a.seq-b.seq);
+ byId('summary').textContent='Показано '+items.length+' из '+data.entries.length+' · Ошибок '+items.filter(e=>!e.success).length;
+ const start=Math.min(...items.map(e=>e.timestamp_ms-e.elapsed_ms));
+ const duration=Math.max(1,Math.max(...items.map(e=>e.timestamp_ms))-start);
+ const body=document.querySelector('tbody');body.replaceChildren();
+ for(const e of items){
+   const row=body.insertRow(),cls=e.success?'ok':'bad';
+   const cell=text=>{const el=row.insertCell();el.textContent=text;return el};
+   cell(e.seq);cell(time.format(e.timestamp_ms));cell(e.tool);
+   const track=document.createElement('div');track.className='track '+cls;
+   const bar=document.createElement('i');bar.style.left=Math.min(98,100*(e.timestamp_ms-e.elapsed_ms-start)/duration)+'%';
+   bar.style.width=100*e.elapsed_ms/duration+'%';track.append(bar);cell('').append(track);
+   cell(e.success?'Успешно':'Ошибка').className=cls;cell(e.elapsed_ms);
+ }
+ byId('history').scrollTop=0;
+}
+for(const field of [query,statusFilter,order])field.oninput=render;
+byId('reset').onclick=()=>{query.value=statusFilter.value='';order.value='asc';render()};
+render();
+</script></body></html>

@@ -1,0 +1,8 @@
+# Windows UI Automation
+Use policy_status and agent_apps to identify an authorized target. Open its window_id with agent_open and retain the returned session_id. Take agent_snapshot before acting. Prefer an advertised semantic action such as invoke, set_value or check. Use clear to empty a field. Only use toggle when a state change is intended.
+
+Use expect and observe_after to verify the outcome. A timeout can follow successful delivery. Inspect the new state before retrying. For point inputs, use the snapshot ID and verify the coordinate space. Clipboard access requires Unlock and an approved foreground window. Clearing replaces every current format. Avoid capturing unrelated windows.
+
+For an ordered plan in one granted window use agent_action_batch with sequence instead of steps. Each entry has tool and arguments. A unique, complete agent_find supplies $match. Take a new observation after every mutation. A failure stops the sequence without undoing previous actions.
+
+Check policy_status.desktop_permissions before requesting desktop scope. Window operations remain the default. Use agent_surfaces with scope desktop in Unlock for independent panels. Global pointer actions require scope desktop and coordinate_space screen, omit session_id and reference. Verify the target immediately before acting. Dragging needs both mouse and drag grants. Extended shortcuts require Unlock and the approved foreground window, and reject known Windows system chords. In Unlock, for external close use agent_app with operation close, pid and matching window_id from agent_apps. Check for save prompts and never blindly retry.

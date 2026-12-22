@@ -1,0 +1,130 @@
+# locMCP command reference
+
+`tools/list` lists all 74 Windows MCP tools and their exact argument schemas. Check `policy_status.available_tools` for what the current connection can use, then call the tool through `tools/call`. Some calls also require an authorized window, browser, or other resource session.
+
+## Command catalog
+
+### Access and registries
+
+| Tool | What it does |
+| --- | --- |
+| `task_manage` | Manage persistent task rooms, tasks, steps, checkpoints and reviews. Keep room capabilities private. Resume records state; it does not run commands. |
+| `artifact_manage` | Publish immutable workspace files, inspect or retrieve them in chunks, or remove published copies. Local download links expire; remote clients can use authenticated chunk reads. |
+| `policy_status` | Read server version, tool catalog fingerprint, process permissions, workspace, active mode and grants. Tool discovery is stable; permissions are checked at execution. |
+| `skill_manage` | List, read or locate Markdown skill packages; in Write or higher, manage workspace versions and activation. Installing a package does not execute it. |
+
+### Workspace files
+
+| Tool | What it does |
+| --- | --- |
+| `workspace_list` | List workspace entries. |
+| `workspace_read` | Read a UTF-8 workspace file; result also includes a single-use observation_id for mutation. |
+| `workspace_observe` | Observe a regular file up to 64 MiB (including binary) without returning contents. Pass observation_id to the next edit/write/move in scoped modes. |
+| `workspace_info` | Read file or directory metadata: size, timestamps and read-only flag. Does not return contents. |
+| `workspace_search` | Search workspace entry names or UTF-8 file contents by literal text or regex. Check truncation and skipped entries. |
+| `workspace_write` | Create, replace or append UTF-8 text. Creates never overwrite; existing-file writes check the exact prior contents. |
+| `workspace_mkdir` | Create one new workspace-relative directory; parent must already exist. Never replaces existing entries. |
+| `workspace_move` | Move or rename one regular file inside the workspace. Destination parent must exist; never overwrite or move directories. Read or search the source first. |
+| `workspace_create` | Create a new UTF-8 workspace file; never overwrite. |
+| `workspace_edit` | Replace exact UTF-8 text. scope=file checks the entire file (default). scope=fragment requires exactly one nonempty literal match. Preserve line endings. Read again after conflicts. |
+
+### Terminal
+
+| Tool | What it does |
+| --- | --- |
+| `terminal_start` | Start an owned PowerShell or CMD process in Full or Unlock. Arbitrary commands run with current Windows user rights, can access outside workspace, and are not sandboxed. Use cwd to select the initial directory. |
+| `terminal_elevated_start` | Request one visible elevated PowerShell command through Windows UAC in Unlock. The resulting process is not managed like an ordinary terminal session. |
+| `terminal_elevated_status` | Check the state of an elevated local process. |
+| `terminal_list` | List owned terminal process sessions. |
+| `terminal_read` | Read a bounded slice of merged stdout/stderr and process exit state. Absolute byte offsets: start_offset is oldest retained byte; gap=true indicates dropped older output. Use next_offset for subsequent reads. |
+| `terminal_input` | Queue text to the owned process stdin. |
+| `terminal_interact` | Queue stdin once and wait for fresh output or a literal prompt. Returns at most 16 KiB. Continue with terminal_read at next_offset. Timeout never cancels queued input. Never resend automatically. |
+| `terminal_resize` | Resize an owned ConPTY session. |
+| `terminal_eof` | Close stdin of an owned process, after queued input is delivered. |
+| `terminal_stop` | Terminate the owned process tree. |
+| `terminal_close` | Close an owned session and release its resources. |
+| `terminal_run` | Run a predefined PowerShell diagnostic in the workspace. Arbitrary scripts are not enabled. |
+
+### Browser
+
+| Tool | What it does |
+| --- | --- |
+| `browser_session` | Start/stop dedicated Chromium in headless mode or headed on a private desktop; manage up to eight pages. No physical desktop input or personal browser attachment. |
+| `browser_pages` | List owned tabs, including popups; label a tab or explicitly activate one. |
+| `browser_navigate` | Navigate an owned page to an HTTP(S) URL. |
+| `browser_viewport` | Set viewport dimensions for all owned pages in a browser session. |
+| `browser_wait` | Wait without input for a URL, text, document readiness, or element state. Supports nested all/any. An old selector wait still checks attachment. |
+| `browser_history` | Navigate back, forward or reload the current owned page. |
+| `browser_download` | Save one file to a new workspace-relative path, or arm, finish or cancel a one-file download. The export limit is 1 MiB. |
+| `browser_upload_preview` | Preview policy-approved workspace files and the destination before a one-time browser upload. |
+| `browser_diagnostics` | Inspect bounded console and network events. Detailed sessions include console counts and request origin/method; no console values, full URLs, headers or bodies. |
+| `browser_dialog` | Inspect or explicitly accept/dismiss an observed JavaScript dialog. |
+| `browser_frames` | List owned page frames and paths, including verified cross-origin targets. |
+| `browser_snapshot` | Read accessibility snapshot with fresh references; optional compact or differential view. |
+| `browser_find` | Find by role/name, label, text, CSS or testid. Ambiguous results do not choose a target. |
+| `browser_get` | Read a safe property from a unique locator or fresh reference. |
+| `browser_is` | Read the requested live state of a unique element. |
+| `browser_read_text` | Read bounded visible article or main content without menus or form values. |
+| `browser_action` | Act on an owned page via CDP; requires a fresh observation. File inputs support only explicit workspace-relative uploads (1 MiB per file); no password fields or arbitrary JavaScript. |
+| `browser_action_batch` | Run up to 20 steps in one observed document. Stops on failure, a dialog or a document change; read the completed count before continuing. |
+| `browser_screenshot` | Capture viewport, region, an observed element or an annotated image. Compare to one in-memory baseline. |
+
+### Windows desktop and applications
+
+| Tool | What it does |
+| --- | --- |
+| `agent_app` | Start or inspect an approved app, request a graceful close, or stop an owned process tree. Closing an external app by PID and window ID requires Unlock. |
+| `agent_apps` | Group visible desktop windows by process. Returns PID, executable basename when accessible and opaque window IDs for agent_open. |
+| `agent_surface_open` | Open or focus a Windows panel using a fixed shortcut. Unlock only. |
+| `agent_windows` | List visible Windows applications with title, class and an opaque endpoint-local window_id. IDs expire after 60 seconds without refresh or when access is revoked. Full/Unlock required; do not target security or consent dialogs. |
+| `agent_open` | Open a window session. Supply exactly one of window_id from agent_windows (preferred, supports identical titles) or an exact unique title. Full/Unlock mode is the local authorization; screenshots and window input are available. This is not a security sandbox. |
+| `agent_close` | Release an agent window session without closing the application. |
+| `agent_cursor` | Check or temporarily change the visual cursor overlay. It starts enabled in Full and Unlock; overrides reset on mode change or stop. |
+| `agent_session` | Start a shared activity history for this endpoint. Pass agent_session_id on related calls, alongside required resource session_id. Stop seals the history without closing resources. Cleanup deletes stopped histories only, optionally by ID. Full/Unlock. All callers of the endpoint share this registry. |
+| `agent_trace` | Read outcome metadata for a window or shared activity session. Shared traces can be exported without raw arguments or results. |
+| `agent_sessions` | List locally approved window sessions and capabilities. Shared local MCP credential; not separate chat security boundaries. |
+| `agent_snapshot` | Inspect the approved Windows UI Automation tree. Returns short-lived element references, roles, names, automation IDs, bounds and available actions. Protected controls are omitted. |
+| `agent_find` | Search the approved Windows UI by role (e.g. button, textfield, checkbox), accessible name or exact Automation ID. The legacy query remains a case-insensitive name substring. Supply at least one filter; all supplied filters must match. |
+| `agent_get` | Read a live property of a fresh element reference from agent_snapshot or agent_find. Values are limited to supported non-protected UIA value controls. |
+| `agent_is` | Check one live element state from a fresh reference. Unsupported or indeterminate states return null, not false. |
+| `agent_wait` | Wait for a window, text, element state, menu or event without sending input. Window checks use a title or ID; scoped UI checks need a session. |
+| `agent_surfaces` | List menus, panels, tooltips and dialogs in an approved window. Desktop-wide discovery requires Unlock. |
+| `agent_window_info` | Inspect geometry and visibility of the approved window. |
+| `agent_monitors` | List monitor_id, display bounds and work areas. No session needed with desktop access. |
+| `agent_inspect_batch` | Run up to three read-only inspections in sequence. |
+| `agent_action_batch` | Run up to 20 ordered window calls or up to five mixed action/read steps in one window. Stops on failure without rollback; inspect completed steps before continuing. |
+| `agent_action` | Act on a fresh reference in an approved window. Desktop-scope mouse input is available in Full and Unlock; cross-window drag and extended window shortcuts require Unlock. |
+| `agent_window_action` | Move, resize, focus or change the state of an approved window and verify the result. Direct close requires Unlock; use `agent_app` to close an owned app. |
+| `agent_clipboard_read` | Read clipboard text or get a PNG image. Unlock only, with an approved foreground window. |
+| `agent_clipboard_write` | Replace the clipboard with text or a PNG. Unlock only, with an approved foreground window. |
+| `agent_clipboard_clear` | Clear current clipboard formats, not Windows clipboard history. Unlock only, with an approved foreground window. |
+| `agent_screenshot` | Capture an approved window, or a whole monitor in Full or Unlock. Supply `session_id` or `monitor_id`, not both. |
+| `agent_ocr` | Recognize visible text locally in a screenshot-authorized window without returning its image. Prefer UI Automation when it exposes the text. |
+| `agent_desktop_bindings` | Read locally configured Explorer virtual desktop bindings. Reserve a bound desktop through agent_desktop_manage before launching. |
+| `agent_desktop_manage` | Inspect the bound desktop pool, start control on a free secondary desktop and stop an explicit lease. Stopping shared Explorer control does not close its applications. |
+
+## Windows and workspace workflows
+
+- **Windows:** `agent_windows` → `agent_open` with a fresh `window_id` → `agent_snapshot` or `agent_find` → `agent_action`. Use fresh references after changes. Use `agent_wait`, `expect`, or `observe_after` to verify the result. If delivery is uncertain, inspect before retrying. A batch can stop after partially completing; it does not roll back.
+- **Workspace:** Read or observe the file before modifying it. For a fragment edit, pass the exact original text and its observation ID; the fragment must occur exactly once.
+- **Terminal:** Use `terminal_interact` to send input once and wait for new output or a prompt. A timeout does not cancel queued input. Continue with `terminal_read` at `next_offset` instead of resending.
+- **Traces and skill packages:** Tag related calls with an `agent_session_id` to collect trace metadata; use `artifact_manage` to read exported traces. Use `skill_manage` to list or manage Markdown packages; packages are not executed.
+
+### Desktop permissions and explicit scope
+
+Desktop permissions follow the locally confirmed mode. **Read and Write:** no desktop access.
+
+| Capability | Full | Unlock |
+| --- | --- | --- |
+| Visible cursor by default, whole-monitor capture, global mouse | On | On |
+| Clipboard in an approved foreground window; open and discover Windows panels; extended shortcuts in an approved foreground window; cross-window drag; graceful external app close | Off | On |
+
+Desktop mouse calls use `scope: "desktop"` and screen coordinates without a window reference. Global input can affect other apps and the physical pointer. Extended window shortcuts do not accept the Windows key or known system-wide combinations. Use `Settings → Agent desktops → Bind` to bind an existing secondary desktop; binding does not change the access mode.
+
+## Browser workflows
+
+- Start a dedicated browser through `browser_session`. Use `browser_pages` or `browser_frames` to pick a target, then obtain a fresh `browser_snapshot` or `browser_find` observation. This does not attach to a personal browser.
+- Use `browser_action` or `browser_action_batch`; verify the result and refresh references after navigation. Use `browser_wait` to observe without sending input.
+- Preview uploads with `browser_upload_preview` before `set_files`; use `browser_download` to save to a new workspace path. Inspect dialogs before accepting or dismissing them.
+
+See [Architecture](ARCHITECTURE.md), [Tunnel setup](TUNNEL.md), and [Testing](TESTING.md) for details outside this reference.
