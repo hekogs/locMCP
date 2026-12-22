@@ -24,6 +24,12 @@ try {
     [IO.File]::WriteAllText((Join-Path $stage 'README.md'), $readme, $utf8)
     Copy-Item -LiteralPath (Join-Path $root 'docs/TUNNEL.md') -Destination (Join-Path $stage 'docs')
 
+    Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination $stage
+    $notices = [IO.File]::ReadAllText((Join-Path $root 'THIRD_PARTY_NOTICES.md'))
+    $notices = $notices.Replace('](vendor/tunnel-client/', '](tunnel-client/')
+    $notices = [regex]::Replace($notices, '\]\(((?:ui/)?Cargo\.(?:lock|toml)|deny\.toml)\)', '](https://github.com/hekogs/locMCP/blob/main/$1)')
+    [IO.File]::WriteAllText((Join-Path $stage 'THIRD_PARTY_NOTICES.md'), $notices, $utf8)
+
     $pins = [IO.File]::ReadAllText((Join-Path $root 'ui/src/bundle.rs'))
     $matches = [regex]::Matches($pins,'\(\s*"([^"]+)",\s*"([a-f0-9]{64})",?\s*\)')
     if ($matches.Count -ne 7) { throw 'Expected seven pinned tunnel bundle members' }

@@ -295,12 +295,13 @@ fn extract(data: &[u8], version: &str, to: &Path) -> Result<BTreeMap<String, Str
     if zip.len() > 32 {
         return Err(INVALID);
     }
+    zip.validate_header_consistency().map_err(|_| INVALID)?;
     let prefix = format!("locMCP-{version}-windows-x64/");
     let mut total = 0u64;
     let mut hashes = BTreeMap::new();
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i).map_err(|_| INVALID)?;
-        let path = entry.name().replace('\\', "/");
+        let path = entry.name().map_err(|_| INVALID)?.replace('\\', "/");
         let n = path.strip_prefix(&prefix).ok_or(INVALID)?;
         if entry.is_symlink() {
             return Err(INVALID);
