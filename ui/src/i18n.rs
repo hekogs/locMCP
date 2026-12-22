@@ -60,6 +60,17 @@ impl Language {
             "Tunnel" => "Туннель",
             "Running" => "Работает",
             "Ready" => "Готов",
+            "Tunnel authentication failed (401). Check the API key." => {
+                "Ошибка авторизации туннеля (401). Проверьте API-ключ."
+            }
+            "Tunnel access denied (403). Check permissions." => {
+                "Доступ к туннелю запрещён (403). Проверьте права."
+            }
+            "Tunnel rate limit reached (429). Try again later." => {
+                "Превышен лимит запросов туннеля (429). Повторите позже."
+            }
+            "Tunnel connection lost." => "Соединение с туннелем потеряно.",
+            "Gateway connection lost." => "Соединение со шлюзом потеряно.",
             "Stopped" => "Остановлен",
             "Error" => "Ошибка",
             "Connect" => "Подключиться",

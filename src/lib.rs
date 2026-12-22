@@ -11,6 +11,8 @@ mod agent_wait;
 #[cfg(windows)]
 mod desktop_extras;
 #[cfg(windows)]
+mod input_pause;
+#[cfg(windows)]
 pub use desktop_extras::DesktopPermission;
 #[cfg(windows)]
 mod agent_feedback;

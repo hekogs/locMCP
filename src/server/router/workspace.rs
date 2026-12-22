@@ -216,7 +216,13 @@ pub(super) fn general(s: Arc<Shared>, req: Value, id: Value) -> Response {
                     let grants = Value::Null;
                     #[cfg(not(windows))]
                     let permissions = Value::Null;
+                    let comparison = args["client_tools"].as_array().map(|client|{
+                        let missing:Vec<_>=available.iter().filter(|n| !client.contains(n)).collect();
+                        let unknown:Vec<_>=client.iter().filter(|n| !catalog().iter().any(|t|t["name"]==**n)).take(256).collect();
+                        json!({"reported_count":client.len(),"available_count":available.len(),"missing":missing,"unknown":unknown})
+                    });
                     Ok(json!({
+                        "connector_comparison":comparison,
                         "server":server_capabilities(), "system_permissions":permissions,"desktop_permissions":grants,
                         "mode":mode.label(),"workspace":s.workspace.root(),"active":s.active.load(Ordering::Acquire),
                         "workspace_boundary_enforced_for_native_files":*mode!=Mode::Unlock,

@@ -477,6 +477,7 @@ pub(super) async fn control(s: Arc<Shared>, req: Value, id: Value) -> Response {
     {
         crate::monitors::list().and_then(|m| serde_json::to_value(m).map_err(|e| e.to_string()))
     } else if let Some(mut client) = client {
+        client.pause = Some(s.extensions.guard.clone());
         if s.mode_desktop.load(Ordering::Acquire) {
             client.shortcuts = Some(s.extras.ticket(crate::DesktopPermission::Shortcuts));
         }

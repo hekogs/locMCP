@@ -118,6 +118,7 @@ impl Drop for InvalidateOnDrop {
 }
 
 struct Request {
+    pause: Option<Arc<crate::input_pause::Guard>>,
     shortcuts: Option<crate::desktop_extras::Ticket>,
     clipboard_grant: u64,
     name: String,
@@ -126,6 +127,7 @@ struct Request {
 }
 #[derive(Clone)]
 pub(crate) struct Client {
+    pub(crate) pause: Option<Arc<crate::input_pause::Guard>>,
     pub(crate) shortcuts: Option<crate::desktop_extras::Ticket>,
     tx: mpsc::SyncSender<Request>,
     revoked: Arc<AtomicBool>,
@@ -278,9 +280,15 @@ impl Grant {
                                 || !mode.lock().is_ok_and(|m| m.can_control())
                             {
                                 Err("AGENT_REVOKED".into())
+                            } else if req.name == "agent_action"
+                                && req.args["require_foreground"] == true
+                                && !session.window_info().is_ok_and(|v| v["foreground"] == true)
+                            {
+                                Err("TARGET_NOT_FOREGROUND".into())
                             } else if req.name == "agent_action_batch" {
                                 session.mixed_batch(&req.args["steps"], true, || {
-                                    !flag.load(Ordering::Acquire)
+                                    req.pause.as_ref().is_none_or(|g| g.check().is_ok())
+                                        && !flag.load(Ordering::Acquire)
                                         && mode.lock().is_ok_and(|m| m.can_control())
                                 })
                             } else if req.name == "agent_action"
@@ -362,6 +370,7 @@ impl Grant {
             Ok(Ok(window)) => Ok(Self {
                 client: Client {
                     shortcuts: None,
+                    pause: None,
                     tx,
                     revoked,
                     screenshots,
@@ -420,11 +429,19 @@ impl Client {
             return Err("AGENT_REVOKED".into());
         }
         let (tx, rx) = mpsc::channel();
+        if matches!(
+            name.as_str(),
+            "agent_action" | "agent_window_action" | "agent_action_batch"
+        ) && let Some(g) = &self.pause
+        {
+            g.check()?;
+        }
         let confirms_close = name == "agent_window_action" && args["operation"] == "close";
         let reads_clipboard = name == "agent_clipboard_read";
         let clipboard_grant = self.clipboard.load(Ordering::Acquire);
         self.tx
             .try_send(Request {
+                pause: self.pause.clone(),
                 shortcuts: self.shortcuts.clone(),
                 clipboard_grant,
                 name,

@@ -400,6 +400,83 @@ fn read_health_address(health: &Path) -> Result<Option<SocketAddrV4>> {
         health_address(&url).ok_or("Invalid loopback health address")?,
     ))
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Problem {
+    Unauthorized,
+    Forbidden,
+    Limited,
+    Lost,
+}
+impl Problem {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Unauthorized => "Tunnel authentication failed (401). Check the API key.",
+            Self::Forbidden => "Tunnel access denied (403). Check permissions.",
+            Self::Limited => "Tunnel rate limit reached (429). Try again later.",
+            Self::Lost => "Tunnel connection lost.",
+        }
+    }
+}
+
+fn reported_problem(line: &str) -> Option<Problem> {
+    let lower = line.to_ascii_lowercase();
+    let mut words = lower
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .filter(|word| !word.is_empty())
+        .peekable();
+    while let Some(word) = words.next() {
+        match word {
+            "invalid_api_key" | "unauthorized" => return Some(Problem::Unauthorized),
+            "forbidden" => return Some(Problem::Forbidden),
+            "rate_limit_exceeded" | "rate_limited" => return Some(Problem::Limited),
+            "status" | "status_code" | "statuscode" | "http_status" | "http" | "code" => {
+                match words.peek() {
+                    Some(&"401") => return Some(Problem::Unauthorized),
+                    Some(&"403") => return Some(Problem::Forbidden),
+                    Some(&"429") => return Some(Problem::Limited),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+pub fn recent_problem(health: &Path) -> Option<Problem> {
+    use std::io::{Seek, SeekFrom};
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(health.with_file_name("client.log"))
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file()
+        || meta.file_attributes() & 0x400 != 0
+        || meta.modified().ok()?.elapsed().ok()? > Duration::from_secs(30)
+    {
+        return None;
+    }
+    file.seek(SeekFrom::Start(meta.len().saturating_sub(8192)))
+        .ok()?;
+    let mut tail = [0; 8192];
+    let n = file.read(&mut tail).ok()?;
+    String::from_utf8_lossy(&tail[..n])
+        .lines()
+        .rev()
+        .find_map(reported_problem)
+}
+
+pub fn probe(health: &Path) -> (bool, Option<Problem>) {
+    match probe_ready(health) {
+        Ok(true) => (true, None),
+        Ok(false) => (false, recent_problem(health)),
+        Err(_) => (false, recent_problem(health).or(Some(Problem::Lost))),
+    }
+}
+
 pub fn probe_ready(health: &Path) -> Result<bool> {
     let Some(address) = read_health_address(health)? else {
         return Ok(false);
@@ -427,6 +504,16 @@ pub fn probe_ready(health: &Path) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn client_diagnostics_use_only_known_reasons() {
+        assert_eq!(
+            reported_problem(r#"{"status_code":401}"#),
+            Some(Problem::Unauthorized)
+        );
+        assert_eq!(reported_problem("HTTP 403"), Some(Problem::Forbidden));
+        assert_eq!(reported_problem("status=429"), Some(Problem::Limited));
+        assert_eq!(reported_problem("duration_ms=4290 port=401"), None);
+    }
     #[test]
     fn packaged_client_exists() {
         let path = bundled_client().unwrap();

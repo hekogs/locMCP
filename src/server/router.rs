@@ -6,6 +6,8 @@ mod browser;
 #[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
+pub(super) mod extra;
+#[cfg(windows)]
 mod terminal;
 mod workspace;
 fn supported_version(v: &str) -> bool {
@@ -46,6 +48,7 @@ pub(super) async fn rpc(State(s): State<Arc<Shared>>, request: Request) -> Respo
     if !s.active.load(Ordering::Acquire) {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
+    let epoch = s.rpc_epoch.load(Ordering::Acquire);
     let operation = audit_operation(&req);
     let mode = match s.mode.lock() {
         Ok(m) => m.label(),
@@ -64,6 +67,11 @@ pub(super) async fn rpc(State(s): State<Arc<Shared>>, request: Request) -> Respo
             .extensions()
             .get::<RpcOutcome>()
             .is_some_and(|o| o.0);
+    if success && response.status() == StatusCode::OK && epoch & 1 == 0 {
+        let _ = s
+            .rpc_epoch
+            .compare_exchange(epoch, epoch | 1, Ordering::AcqRel, Ordering::Acquire);
+    }
     event.finish(success);
     response
 }
@@ -175,6 +183,20 @@ async fn dispatch(s: Arc<Shared>, req: Value) -> Response {
         use crate::DesktopPermission::*;
         let name = req["params"]["name"].as_str().unwrap_or_default();
         let args = &req["params"]["arguments"];
+        if extra::registered(name) {
+            return extra::handle(s.clone(), name, args.clone(), id).await;
+        }
+        if matches!(
+            name,
+            "agent_action"
+                | "agent_action_batch"
+                | "agent_window_action"
+                | "agent_app"
+                | "agent_surface_open"
+        ) && let Err(e) = s.extensions.guard.check()
+        {
+            return value_reply(id, Err(e));
+        }
         let scoped = matches!(name, "agent_action" | "agent_surfaces");
         if scoped
             && args

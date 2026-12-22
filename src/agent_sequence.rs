@@ -28,6 +28,9 @@ struct Step {
     args: Value,
     wait: Option<Wait>,
 }
+pub(crate) fn validate(sequence: &Value) -> Result<()> {
+    plan(sequence).map(|_| ())
+}
 fn plan(sequence: &Value) -> Result<Vec<Step>> {
     let rows = sequence
         .as_array()

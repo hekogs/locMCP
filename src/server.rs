@@ -42,6 +42,9 @@ struct Shared {
     token: String,
     host: String,
     active: AtomicBool,
+    rpc_epoch: AtomicU64,
+    #[cfg(windows)]
+    extensions: router::extra::StateData,
     requests: tokio::sync::Semaphore,
     downloads: Arc<tokio::sync::Semaphore>,
     audit: crate::audit::Audit,
@@ -178,6 +181,9 @@ impl LocalServer {
                 .map_err(|e| e.to_string())?
                 .to_string(),
             active: AtomicBool::new(true),
+            rpc_epoch: AtomicU64::new(0),
+            #[cfg(windows)]
+            extensions: Default::default(),
             requests: tokio::sync::Semaphore::new(8),
             downloads: Arc::new(tokio::sync::Semaphore::new(1)),
             audit: crate::audit::Audit::new().map_err(|_| "Security audit unavailable")?,
@@ -699,6 +705,17 @@ impl LocalServer {
     }
     pub fn token(&self) -> &str {
         &self.token
+    }
+    pub fn has_successful_rpc(&self) -> bool {
+        self.shared.rpc_epoch.load(Ordering::Acquire) & 1 != 0
+    }
+    pub fn reset_rpc_confirmation(&self) {
+        let _ = self
+            .shared
+            .rpc_epoch
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |epoch| {
+                Some((epoch & !1).wrapping_add(2))
+            });
     }
     pub fn is_running(&self) -> bool {
         self.join.as_ref().is_some_and(|j| !j.is_finished())

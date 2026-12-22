@@ -2,7 +2,7 @@ use super::*;
 #[test]
 fn windows_catalog_and_permission_matrix() {
     use sha2::{Digest, Sha256};
-    assert_eq!(catalog().len(), 74);
+    assert_eq!(catalog().len(), 105);
     let catalog_hash = server_capabilities()["catalog_sha256"].as_str().unwrap();
     let mut matrix = Vec::new();
     for mode in [Mode::Read, Mode::Write, Mode::Full, Mode::Unlock] {
@@ -24,8 +24,8 @@ fn windows_catalog_and_permission_matrix() {
     assert_eq!(
         (catalog_hash, format!("{digest:x}").as_str()),
         (
-            "a8d1981752cff6150a8f68d840ddcd5c6b08f5154260fddb14e3827576bd5ec6",
-            "396ebacf0da65d4cdf6796610181251af8d37307edeadbf30b1d01652edeb814"
+            "e9a9542faeeb104e82707d57b72e4dbfacc4044281746fd35f2cb9ccfc8a7173",
+            "6f75fabde83907bb3f89870c28092c18bbff6ca88909f17f7bc016ca9b9450f7"
         )
     );
 }
@@ -58,7 +58,7 @@ fn every_advertised_tool_reaches_a_handler() {
     let (root, server) = fixture(Mode::Read);
     let list = request(&server, Some(server.token()), "tools/list", json!({})).1;
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 74);
+    assert_eq!(tools.len(), 105);
     for tool in tools {
         let name = tool["name"].as_str().unwrap();
         let result = call(&server, name, json!({}));
@@ -849,6 +849,137 @@ fn windows_feedback_and_mixed_batch() {
             json!({"operation":"close","pid":pid,"window_id":window}),
         );
         assert_eq!(result["requested_windows"], 1);
+    }
+    drop(s);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn extension_file_cycle_and_permissions() {
+    let (root, s) = fixture(Mode::Write);
+    std::fs::write(root.join("item.txt"), "alpha").unwrap();
+    let names: Vec<_> = catalog()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names.iter().collect::<std::collections::HashSet<_>>().len(),
+        names.len()
+    );
+    let response = ok(&s, "policy_status", json!({"client_tools":names}));
+    assert_eq!(response["connector_comparison"]["missing"], json!([]));
+    for name in [
+        "agent_step",
+        "audio_capture",
+        "audio_devices",
+        "agent_interrupt",
+        "agent_file_dialog",
+        "process_monitor",
+    ] {
+        assert_eq!(call(&s, name, json!({}))["isError"], true);
+    }
+    let c = ok(&s, "workspace_checkpoint", json!({"paths":["item.txt"]}));
+    let path = json!({"path":"item.txt"});
+    let id = || ok(&s, "workspace_observe", path.clone())["observation_id"].clone();
+    let mut edit = json!({"edits":[{"path":"item.txt","expected":"alpha","text":"beta","observation_id":id()}]});
+    assert_eq!(ok(&s, "workspace_patch", edit.clone())["applied"], false);
+    edit["apply"] = json!(true);
+    assert_eq!(ok(&s, "workspace_patch", edit.clone())["applied"], true);
+    assert_eq!(call(&s, "workspace_patch", edit)["isError"], true);
+    assert_eq!(
+        ok(
+            &s,
+            "workspace_diff",
+            json!({"path":"item.txt","checkpoint_id":c["checkpoint_id"]})
+        )["changed_lines"],
+        1
+    );
+    ok(
+        &s,
+        "workspace_restore",
+        json!({"files":[{"path":"item.txt","observation_id":id()}],"checkpoint_id":c["checkpoint_id"],"apply":true}),
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("item.txt")).unwrap(),
+        "alpha"
+    );
+    assert_eq!(
+        ok(&s, "workspace_hash", path)["sha256"]
+            .as_str()
+            .unwrap()
+            .len(),
+        64
+    );
+    ok(
+        &s,
+        "workspace_archive",
+        json!({"operation":"create","path":"one.zip","paths":["item.txt"]}),
+    );
+    ok(
+        &s,
+        "workspace_archive",
+        json!({"operation":"extract","path":"one.zip","destination":"copy"}),
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("copy/item.txt")).unwrap(),
+        "alpha"
+    );
+    assert_eq!(
+        call(
+            &s,
+            "workspace_archive",
+            json!({"operation":"extract","path":"one.zip","destination":"copy"})
+        )["isError"],
+        true
+    );
+    assert_eq!(
+        ok(&s, "workspace_tree", json!({}))["entries"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    drop(s);
+    std::fs::remove_dir_all(root).unwrap();
+}
+#[test]
+fn extension_watch_and_macro() {
+    let (root, s) = fixture(Mode::Full);
+    std::fs::write(root.join("one"), "test").unwrap();
+    assert_eq!(
+        ok(
+            &s,
+            "agent_watch",
+            json!({"conditions":[{"kind":"exists","path":"one"}],"timeout_ms":0})
+        )["matched"],
+        true
+    );
+    assert_eq!(
+        ok(
+            &s,
+            "agent_watch",
+            json!({"conditions":[{"kind":"exists","path":"two"}],"timeout_ms":0})
+        )["matched"],
+        false
+    );
+    assert_eq!(
+        ok(
+            &s,
+            "agent_macro",
+            json!({"operation":"save","name":"inspect","sequence":[{"tool":"agent_window_info","arguments":{}}]})
+        )["saved"],
+        "inspect"
+    );
+    assert_eq!(
+        ok(
+            &s,
+            "agent_macro",
+            json!({"operation":"remove","name":"inspect"})
+        )["removed"],
+        true
+    );
+    for name in ["audio_route", "audio_capture", "agent_file_dialog"] {
+        assert_eq!(call(&s, name, json!({}))["isError"], true);
     }
     drop(s);
     std::fs::remove_dir_all(root).unwrap();

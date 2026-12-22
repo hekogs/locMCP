@@ -31,6 +31,11 @@ impl From<Option<bool>> for Service {
 #[derive(Default)]
 pub struct Snapshot {
     pub gateway: Service,
+    pub starting: bool,
+    pub gateway_error: bool,
+    pub tunnel_error: bool,
+    pub local_confirmed: bool,
+    pub remote_confirmed: bool,
     pub tunnel: Service,
     pub tunnel_endpoint: Service,
     pub tunnel_configured: bool,
@@ -41,10 +46,9 @@ pub struct Snapshot {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Status {
-    Stopped,
+    Connected,
     Offline,
     NotConfigured,
-    Running,
     Connecting,
     Ready,
     Stopping,
@@ -54,10 +58,10 @@ enum Status {
 impl Status {
     fn label(self) -> &'static str {
         match self {
-            Self::Stopped => "Stopped",
+            Self::Connected => "Connected",
             Self::Offline => "Offline",
             Self::NotConfigured => "Not configured",
-            Self::Running => "Running",
+
             Self::Connecting => "Connecting…",
             Self::Ready => "Ready",
             Self::Stopping => "Stopping…",
@@ -66,10 +70,17 @@ impl Status {
     }
     fn dot(self, p: Palette) -> u32 {
         match self {
-            Self::Running | Self::Ready => p.positive,
+            Self::Connected => p.positive,
+            Self::Ready => {
+                if p.bg == 0xfafafa {
+                    0xc18a00
+                } else {
+                    0xfacc15
+                }
+            }
             Self::Connecting | Self::Stopping => p.accent,
-            Self::Error => p.negative,
-            Self::Stopped | Self::Offline | Self::NotConfigured => p.muted,
+            Self::Error | Self::Offline => p.negative,
+            Self::NotConfigured => p.muted,
         }
     }
 }
@@ -78,6 +89,8 @@ impl Snapshot {
     fn action(&self) -> &'static str {
         if self.stopping {
             "Stopping…"
+        } else if self.starting {
+            "Connecting…"
         } else if self.stop_failed {
             "Retry stop"
         } else if self.tunnel != Service::Absent {
@@ -93,16 +106,31 @@ impl Snapshot {
     fn gateway_status(&self) -> Status {
         match self.gateway {
             _ if self.stopping => Status::Stopping,
-            Service::Absent => Status::Stopped,
+            _ if self.gateway_error => Status::Error,
+            _ if self.starting => Status::Connecting,
+            Service::Absent => Status::Offline,
             _ if self.stop_failed => Status::Error,
             Service::Inactive => Status::Error,
-            Service::Running => Status::Running,
+            Service::Running if self.local_confirmed || self.remote_connected() => {
+                Status::Connected
+            }
+            Service::Running => Status::Ready,
         }
+    }
+    fn remote_connected(&self) -> bool {
+        self.tunnel_status() == Status::Connected
+    }
+    pub fn tunnel_label(&self) -> &'static str {
+        self.tunnel_status().label()
     }
     fn tunnel_status(&self) -> Status {
         let has_tunnel = self.tunnel != Service::Absent || self.tunnel_endpoint != Service::Absent;
         if self.stopping && (self.tunnel_configured || has_tunnel) {
             Status::Stopping
+        } else if self.tunnel_error {
+            Status::Error
+        } else if self.starting && self.tunnel_configured {
+            Status::Connecting
         } else if !has_tunnel {
             if self.tunnel_configured {
                 Status::Offline
@@ -115,6 +143,8 @@ impl Snapshot {
             || self.tunnel_endpoint != Service::Running
         {
             Status::Error
+        } else if self.tunnel_ready && self.remote_confirmed {
+            Status::Connected
         } else if self.tunnel_ready {
             Status::Ready
         } else {
@@ -186,12 +216,13 @@ struct CircleStyle {
 
 impl CircleStyle {
     fn new(p: Palette, gateway: Status, tunnel: Status) -> Self {
-        let active = tunnel == Status::Ready
-            || (gateway == Status::Running && tunnel == Status::NotConfigured);
+        let active = matches!(tunnel, Status::Ready | Status::Connected)
+            || (matches!(gateway, Status::Ready | Status::Connected)
+                && tunnel == Status::NotConfigured);
         Self {
             outline: if active { p.accent } else { p.line },
             focus_fill: p.raised,
-            show_arc: tunnel == Status::Connecting,
+            show_arc: gateway == Status::Connecting || tunnel == Status::Connecting,
         }
     }
 }
@@ -220,7 +251,7 @@ pub fn view(
         .flex()
         .items_center()
         .justify_center()
-        .when(!snapshot.stopping, |circle| {
+        .when(!snapshot.stopping && !snapshot.starting, |circle| {
             let on_toggle = Rc::new(on_toggle);
             circle
                 .tab_index(0)
@@ -341,10 +372,11 @@ mod tests {
     fn connection_outline_and_progress_arc_follow_status() {
         for p in [Palette::new(false), Palette::new(true)] {
             for (gateway, tunnel, active, arc) in [
-                (Status::Stopped, Status::Offline, false, false),
-                (Status::Running, Status::Connecting, false, true),
-                (Status::Running, Status::Ready, true, false),
-                (Status::Running, Status::NotConfigured, true, false),
+                (Status::Offline, Status::Offline, false, false),
+                (Status::Ready, Status::Connecting, false, true),
+                (Status::Ready, Status::Ready, true, false),
+                (Status::Connected, Status::Connected, true, false),
+                (Status::Ready, Status::NotConfigured, true, false),
             ] {
                 let style = CircleStyle::new(p, gateway, tunnel);
                 assert_eq!(style.outline, if active { p.accent } else { p.line });
@@ -369,7 +401,7 @@ mod tests {
             0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0)
         }
         for p in [Palette::new(false), Palette::new(true)] {
-            let style = CircleStyle::new(p, Status::Stopped, Status::Offline);
+            let style = CircleStyle::new(p, Status::Offline, Status::Offline);
             assert_ne!(style.focus_fill, p.panel);
             let fill = luminance(style.focus_fill);
             let text = luminance(p.text);
@@ -379,15 +411,34 @@ mod tests {
     }
 
     #[test]
+    fn starting_and_failed_states_take_precedence() {
+        let mut state = Snapshot {
+            starting: true,
+            tunnel_configured: true,
+            ..Default::default()
+        };
+        assert_eq!(state.gateway_status(), Status::Connecting);
+        assert_eq!(state.tunnel_status(), Status::Connecting);
+        state.starting = false;
+        state.gateway_error = true;
+        assert_eq!(state.gateway_status(), Status::Error);
+        assert_eq!(state.tunnel_status(), Status::Offline);
+        state.gateway_error = false;
+        state.tunnel_error = true;
+        assert_eq!(state.gateway_status(), Status::Offline);
+        assert_eq!(state.tunnel_status(), Status::Error);
+    }
+
+    #[test]
     fn local_only_action_and_status_are_distinct() {
         let mut state = Snapshot::default();
         assert_eq!(state.action(), "Start local server");
-        assert_eq!(state.gateway_status(), Status::Stopped);
+        assert_eq!(state.gateway_status(), Status::Offline);
         assert_eq!(state.tunnel_status(), Status::NotConfigured);
 
         state.gateway = Service::Running;
         assert_eq!(state.action(), "Stop local server");
-        assert_eq!(state.gateway_status(), Status::Running);
+        assert_eq!(state.gateway_status(), Status::Ready);
         assert_eq!(state.tunnel_status(), Status::NotConfigured);
 
         state.gateway = Service::Inactive;
@@ -419,10 +470,21 @@ mod tests {
         assert_eq!(state.tunnel_status(), Status::Error);
         state.tunnel_endpoint = Service::Running;
         state.tunnel_ready = false;
-        assert_eq!(state.gateway_status(), Status::Running);
+        assert_eq!(state.gateway_status(), Status::Ready);
         assert_eq!(state.tunnel_status(), Status::Connecting);
         state.tunnel_ready = true;
         assert_eq!(state.tunnel_status(), Status::Ready);
+        state.local_confirmed = true;
+        assert_eq!(state.gateway_status(), Status::Connected);
+        assert_eq!(state.tunnel_status(), Status::Ready);
+        state.local_confirmed = false;
+        state.remote_confirmed = true;
+        assert_eq!(state.gateway_status(), Status::Connected);
+        assert_eq!(state.tunnel_status(), Status::Connected);
+        state.tunnel_error = true;
+        assert_eq!(state.tunnel_status(), Status::Error);
+        assert_eq!(state.gateway_status(), Status::Ready);
+        state.tunnel_error = false;
         state.tunnel = Service::Inactive;
         assert_eq!(state.tunnel_status(), Status::Error);
     }
@@ -442,7 +504,7 @@ mod tests {
         state.stop_failed = true;
         state.tunnel_endpoint = Service::Inactive;
         assert_eq!(state.action(), "Retry stop");
-        assert_eq!(state.gateway_status(), Status::Stopped);
+        assert_eq!(state.gateway_status(), Status::Offline);
         assert_eq!(state.tunnel_status(), Status::Error);
     }
 }

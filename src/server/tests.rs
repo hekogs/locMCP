@@ -1012,6 +1012,7 @@ fn authenticated_mcp_mode_enforcement() {
         socket.read_to_string(&mut response).unwrap();
         assert!(response.starts_with("HTTP/1.1 401"), "{response}");
     }
+    assert!(!server.has_successful_rpc());
     let token = Some(server.token());
     assert!(
         request_with_headers(
@@ -1061,7 +1062,19 @@ fn authenticated_mcp_mode_enforcement() {
         .0
         .contains("200")
     );
+    assert!(server.has_successful_rpc());
+    server.reset_rpc_confirmation();
+    assert!(!server.has_successful_rpc());
+    let (_, failed) = request(
+        &server,
+        token,
+        "tools/call",
+        json!({"name":"workspace_read","arguments":{"path":"absent.txt"}}),
+    );
+    assert_eq!(failed["result"]["isError"], true);
+    assert!(!server.has_successful_rpc());
     let (_, init) = request(&server, token, "initialize", json!({}));
+    assert!(server.has_successful_rpc());
     assert_eq!(init["result"]["serverInfo"]["name"], "locMCP");
     assert_eq!(init["result"]["protocolVersion"], "2025-11-25");
     let (_, legacy) = request(

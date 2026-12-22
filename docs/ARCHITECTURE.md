@@ -4,7 +4,7 @@ The Rust core owns workspaces, endpoints and agent sessions. The GPUI applicatio
 
 ## Discovery and execution
 
-The Windows `tools/list` response contains 74 entries. Its names, descriptions, schemas, annotations and order remain constant across mode and permission changes. Initialization advertises `listChanged: false`. Each response carries the caller's JSON-RPC id.
+The Windows `tools/list` response contains 105 entries. Its names, descriptions, schemas, annotations and order remain constant across mode and permission changes. Initialization advertises `listChanged: false`. Each response carries the caller's JSON-RPC id.
 
 - `src/server.rs` owns shared state, startup, local approvals, revocation and shutdown.
 - `src/server/catalog.rs` constructs the process-wide catalog and serialized result lazily. The catalog fingerprint covers the ordered array of tools.

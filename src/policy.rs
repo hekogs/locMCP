@@ -551,7 +551,19 @@ impl Workspace {
         if !mode.can_write() {
             return Err("Read mode cannot modify files".into());
         }
-        if path.is_empty() || bytes.len() as u64 > MAX_BYTES {
+        self.create_output(mode, path, bytes, MAX_BYTES as usize)
+    }
+    pub(crate) fn create_output(
+        &self,
+        mode: Mode,
+        path: &str,
+        bytes: &[u8],
+        limit: usize,
+    ) -> Result<()> {
+        if !mode.can_write() {
+            return Err("Write access required".into());
+        }
+        if path.is_empty() || bytes.len() > limit.min(64 * 1024 * 1024) {
             return Err("Invalid path or payload too large".into());
         }
         let p = self.resolve(path, true)?;

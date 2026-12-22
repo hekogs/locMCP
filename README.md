@@ -7,14 +7,14 @@
   <a href="https://github.com/hekogs/locMCP/releases"><img src="https://img.shields.io/github/downloads/hekogs/locMCP/total" alt="Downloads"></a>
   <img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-22B8FF" />
   <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%20x64-2563EB" />
-  <img alt="MCP tools" src="https://img.shields.io/badge/MCP%20tools-74-2DE0D8" />
+  <img alt="MCP tools" src="https://img.shields.io/badge/MCP%20tools-105-2DE0D8" />
 </p>
 
 <p align="center"><b>English</b> · <a href="README.ru.md">Русский</a></p>
 
 # locMCP
 
-locMCP is an open-source MCP gateway for Windows, built with Rust and GPUI. It connects ChatGPT to the local Windows environment, providing 74 MCP tools for working with files, the terminal, the browser, and the desktop.
+locMCP is an open-source MCP gateway for Windows, built with Rust and GPUI. It connects ChatGPT to the local Windows environment, providing 105 MCP tools for working with files, the terminal, the browser, and the desktop.
 
 > [!IMPORTANT]
 > By default, locMCP operates in **read-only** mode. Extended capabilities require explicit user permission, and access rights are managed directly within the application.
@@ -54,7 +54,7 @@ The locMCP Control Panel allows users to monitor connection status, switch acces
 - Enter the Tunnel ID and Runtime API Key you obtained earlier.
 - Save the settings.
 - Return to the home screen and click the central circle to establish the connection.
-- Wait for the tunnel to become ready.
+- Wait for the yellow **Ready** indicator. Once ChatGPT sends a successful MCP request through the tunnel, both the gateway and tunnel indicators turn green (**Connected**).
 
 **5. Create a Plugin in ChatGPT**
 - Open the Plugins section in ChatGPT.
@@ -92,7 +92,7 @@ ChatGPT / MCP Client
     ↕ OpenAI Secure MCP Tunnel
 locMCP Core (Rust)
     ├── MCP Server
-    │   ├── Catalog of 74 MCP tools
+    │   ├── Catalog of 105 MCP tools
     │   └── Permission enforcement
     ├── Workspace
     │   └── File operations
@@ -113,11 +113,14 @@ locMCP UI (GPUI)
 
 ## MCP Tools
 
-The current version of locMCP provides **74 MCP tools**, divided into the following categories:
+The current version of locMCP provides **105 MCP tools**, divided into the following categories:
 - Policy & Registries - permission checks and management of tasks, artifacts, and Skills.
 - Workspace - reading, searching, creating, editing, and moving files.
 - Terminal - terminal session management.
 - Browser - browser interaction and browser session management.
+- Windows vision and automation — screenshot comparison, template matching, window layouts, event waits and macros.
+- Audio — devices, sessions, volume and locally approved system audio recording.
+- Development — file checkpoints, ZIP, SHA-256, build diagnostics and process monitoring.
 - Windows Computer Use - interaction with application interfaces and the Windows desktop.
 
 The MCP tool catalog remains unchanged when switching access profiles. Discovering a tool does not mean that its execution is permitted: every request is checked against the current profile and applicable permissions by locMCP.

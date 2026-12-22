@@ -129,6 +129,10 @@ struct Console {
     server: Option<LocalServer>,
     tunnel: Option<tunnel::Tunnel>,
     tunnel_ready: bool,
+    starting: bool,
+    gateway_error: bool,
+    tunnel_problem: Option<tunnel::Problem>,
+    tunnel_started: Option<std::time::Instant>,
     refresh_pending: bool,
     readiness_generation: u64,
     tunnel_server: Option<LocalServer>,
@@ -199,18 +203,38 @@ impl Console {
                 .map(|b| b.path);
         }
         cx.spawn(async move |weak, cx| {
+            let mut observed = (false, false);
             loop {
                 cx.background_executor()
                     .timer(std::time::Duration::from_secs(1))
                     .await;
                 let path = match weak.update(cx, |this, cx| {
-                    if this.tunnel.is_some()
-                        && (!this.active()
-                            || !this.tunnel.as_ref().is_some_and(|t| t.running())
-                            || !this.tunnel_server.as_ref().is_some_and(|s| s.is_running()))
+                    let confirmed = (
+                        this.server
+                            .as_ref()
+                            .is_some_and(LocalServer::has_successful_rpc),
+                        this.tunnel_server
+                            .as_ref()
+                            .is_some_and(LocalServer::has_successful_rpc),
+                    );
+                    if confirmed != observed {
+                        observed = confirmed;
+                        cx.notify();
+                    }
+                    if (this.server.is_some() && !this.active())
+                        || (this.tunnel.is_some()
+                            && (!this.active()
+                                || !this.tunnel.as_ref().is_some_and(|t| t.running())
+                                || !this.tunnel_server.as_ref().is_some_and(|s| s.is_running())))
                     {
                         if !this.stopping && !this.stop_failed {
-                            if !this.tunnel.as_ref().is_some_and(|t| t.running()) {
+                            this.gateway_error = !this.active();
+                            if let Some(tunnel) = &this.tunnel {
+                                this.tunnel_problem = tunnel::recent_problem(tunnel.health_path())
+                                    .or(this.tunnel_problem)
+                                    .or(Some(tunnel::Problem::Lost));
+                            }
+                            if this.tunnel.as_ref().is_some_and(|t| !t.running()) {
                                 log_failure(Source::Tunnel, Failure::ConnectionLost);
                             }
                             if !this.active()
@@ -244,7 +268,7 @@ impl Console {
                     let probe_path = path.clone();
                     let ready = cx
                         .background_executor()
-                        .spawn(async move { tunnel::probe_ready(&probe_path).unwrap_or(false) })
+                        .spawn(async move { tunnel::probe(&probe_path) })
                         .await;
                     if weak
                         .update(cx, |this, cx| {
@@ -253,12 +277,8 @@ impl Console {
                                 .as_ref()
                                 .is_some_and(|t| t.health_path() == path)
                                 && this.readiness_generation == generation
-                                && this.tunnel_ready != ready
+                                && this.apply_probe(ready)
                             {
-                                if !ready {
-                                    log_failure(Source::Tunnel, Failure::ConnectionLost);
-                                }
-                                this.tunnel_ready = ready;
                                 cx.notify();
                             }
                         })
@@ -277,6 +297,10 @@ impl Console {
             server: None,
             tunnel: None,
             tunnel_ready: false,
+            starting: false,
+            gateway_error: false,
+            tunnel_problem: None,
+            tunnel_started: None,
             refresh_pending: false,
             readiness_generation: 0,
             tunnel_server: None,
@@ -408,7 +432,7 @@ impl Console {
             let probe_path = path.clone();
             let ready = cx
                 .background_executor()
-                .spawn(async move { tunnel::probe_ready(&probe_path).unwrap_or(false) })
+                .spawn(async move { tunnel::probe(&probe_path) })
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 if this.readiness_generation == generation {
@@ -420,10 +444,7 @@ impl Console {
                         && !this.stopping
                         && !this.stop_failed
                     {
-                        if this.tunnel_ready && !ready {
-                            log_failure(Source::Tunnel, Failure::ConnectionLost);
-                        }
-                        this.tunnel_ready = ready;
+                        this.apply_probe(ready);
                     }
                     cx.notify();
                 }
@@ -573,6 +594,7 @@ impl Console {
         result
     }
     fn request_shutdown(&mut self, close: bool, cx: &mut Context<Self>) {
+        self.starting = false;
         self.close_after_stop |= close;
         if self.stopping {
             return;
@@ -604,7 +626,11 @@ impl Console {
                 }
                 this.close_after_stop = false;
                 this.message = match result {
-                    Ok(()) => "Disconnected.".into(),
+                    Ok(()) if this.gateway_error => "Gateway connection lost.".into(),
+                    Ok(()) => this
+                        .tunnel_problem
+                        .map_or("Disconnected.", tunnel::Problem::label)
+                        .into(),
                     Err(e) => e,
                 };
                 cx.notify();
@@ -633,17 +659,36 @@ impl Console {
         .detach();
     }
     fn toggle(&mut self, cx: &mut Context<Self>) {
-        if self.stopping {
+        if self.stopping || self.starting {
             return;
         }
         if self.picker_pending {
             self.message = "Close the file dialog before connecting.".into();
             return;
         }
+        self.gateway_error = false;
+        self.tunnel_problem = None;
+        self.tunnel_started = None;
         if self.server.is_some() || self.tunnel_server.is_some() || self.tunnel.is_some() {
             self.request_shutdown(false, cx);
             return;
         }
+        self.starting = true;
+        self.message.clear();
+        cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(16))
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if std::mem::take(&mut this.starting) {
+                    this.start_connection();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+    fn start_connection(&mut self) {
         self.stop_tunnel();
         self.server.take();
         self.pending_mode = None;
@@ -656,6 +701,7 @@ impl Console {
                 self.sync_desktop_bindings();
             }
             Err(e) => {
+                self.gateway_error = true;
                 log_failure(Source::Core, Failure::OperationFailed);
                 self.message = e;
                 return;
@@ -663,6 +709,7 @@ impl Console {
         }
         if self.settings.tunnel_configured() {
             if let Err(e) = self.start_tunnel() {
+                self.tunnel_problem = Some(tunnel::Problem::Lost);
                 self.stop_tunnel();
                 self.server.take();
                 log_failure(Source::Tunnel, Failure::OperationFailed);
@@ -767,14 +814,66 @@ impl Console {
             self.id_draft = self.settings.tunnel_id.clone();
         }
     }
-    fn tunnel_status(&self) -> &'static str {
-        match &self.tunnel {
-            Some(t) if t.running() && self.tunnel_ready => "Tunnel ready",
-            Some(t) if t.running() => "Connecting…",
-            Some(_) => "Client exited · stop to reset",
-            None if !self.settings.tunnel_configured() => "Not configured",
-            None => "Offline",
+    fn connection_snapshot(&self) -> connection_indicator::Snapshot {
+        connection_indicator::Snapshot {
+            starting: self.starting,
+            gateway_error: self.gateway_error,
+            tunnel_error: self.tunnel_problem.is_some(),
+            local_confirmed: self
+                .server
+                .as_ref()
+                .is_some_and(LocalServer::has_successful_rpc),
+            remote_confirmed: self
+                .tunnel_server
+                .as_ref()
+                .is_some_and(LocalServer::has_successful_rpc),
+            gateway: self.server.as_ref().map(LocalServer::is_running).into(),
+            tunnel: self.tunnel.as_ref().map(tunnel::Tunnel::running).into(),
+            tunnel_endpoint: self
+                .tunnel_server
+                .as_ref()
+                .map(LocalServer::is_running)
+                .into(),
+            tunnel_configured: self.settings.tunnel_configured(),
+            tunnel_ready: self.tunnel_ready,
+            stopping: self.stopping,
+            stop_failed: self.stop_failed,
         }
+    }
+
+    fn apply_probe(&mut self, (ready, reason): (bool, Option<tunnel::Problem>)) -> bool {
+        let timed_out = self
+            .tunnel_started
+            .is_some_and(|t| t.elapsed().as_secs() >= 30);
+        let problem = if ready {
+            None
+        } else {
+            reason
+                .or(self.tunnel_problem)
+                .or_else(|| (self.tunnel_ready || timed_out).then_some(tunnel::Problem::Lost))
+        };
+        if self.tunnel_ready == ready && self.tunnel_problem == problem {
+            return false;
+        }
+        if !ready {
+            if let Some(server) = &self.tunnel_server {
+                server.reset_rpc_confirmation();
+            }
+            if self.tunnel_ready {
+                log_failure(Source::Tunnel, Failure::ConnectionLost);
+            }
+        }
+        if let Some(issue) = problem {
+            self.message = issue.label().into();
+        } else if self
+            .tunnel_problem
+            .is_some_and(|old| self.message == old.label())
+        {
+            self.message.clear();
+        }
+        self.tunnel_ready = ready;
+        self.tunnel_problem = problem;
+        true
     }
     fn stop_tunnel(&mut self) {
         self.refresh_pending = false;
@@ -820,6 +919,7 @@ impl Console {
         self.mode = remote_mode;
         self.tunnel_server = Some(server);
         self.tunnel = Some(t);
+        self.tunnel_started = Some(std::time::Instant::now());
         self.tunnel_ready = false;
         Ok(())
     }
@@ -864,6 +964,7 @@ impl Console {
         match next.save() {
             Ok(()) => {
                 self.settings = next;
+                self.tunnel_problem = None;
                 self.navigate(Page::Home);
                 self.message = "Tunnel settings saved securely.".into();
             }
@@ -1342,19 +1443,7 @@ impl Render for Console {
                 let (control, status_row) = connection_indicator::view(
                     p,
                     l,
-                    connection_indicator::Snapshot {
-                        gateway: self.server.as_ref().map(LocalServer::is_running).into(),
-                        tunnel: self.tunnel.as_ref().map(tunnel::Tunnel::running).into(),
-                        tunnel_endpoint: self
-                            .tunnel_server
-                            .as_ref()
-                            .map(LocalServer::is_running)
-                            .into(),
-                        tunnel_configured: self.settings.tunnel_configured(),
-                        tunnel_ready: self.tunnel_ready,
-                        stopping: self.stopping,
-                        stop_failed: self.stop_failed,
-                    },
+                    self.connection_snapshot(),
                     &self.connection_focus,
                     &self.connection_press,
                     move |window, cx| toggle_connection(&(), window, cx),
@@ -1486,7 +1575,7 @@ impl Render for Console {
                                     ),
                                 ),
                             )
-                            .child(small(p, l.text(self.tunnel_status()))),
+                            .child(small(p, l.text(self.connection_snapshot().tunnel_label()))),
                     )
                     .child(self.update_panel(p, cx));
             }

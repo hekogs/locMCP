@@ -1,6 +1,6 @@
 # locMCP command reference
 
-`tools/list` lists all 74 Windows MCP tools and their exact argument schemas. Check `policy_status.available_tools` for what the current connection can use, then call the tool through `tools/call`. Some calls also require an authorized window, browser, or other resource session.
+`tools/list` lists all 105 Windows MCP tools and their exact argument schemas. Check `policy_status.available_tools` for what the current connection can use, then call the tool through `tools/call`. Some calls also require an authorized window, browser, or other resource session.
 
 ## Command catalog
 
@@ -128,3 +128,72 @@ Desktop mouse calls use `scope: "desktop"` and screen coordinates without a wind
 - Preview uploads with `browser_upload_preview` before `set_files`; use `browser_download` to save to a new workspace path. Inspect dialogs before accepting or dismissing them.
 
 See [Architecture](ARCHITECTURE.md), [Tunnel setup](TUNNEL.md), and [Testing](TESTING.md) for details outside this reference.
+
+## Windows tools added in 0.1.7
+
+Pass the client-visible list of names as `client_tools` to `policy_status` to compare it with the server catalog. This diagnostic cannot refresh a cached client schema. Check mode permissions separately.
+
+### Vision
+
+| Command | Arguments (required in bold) | Behavior |
+| --- | --- | --- |
+| `agent_screen_diff` | **session_id**, reset | Compare approved window to previous frame. First call records baseline. Returns changed crop. |
+| `agent_zoom` | **session_id**, **x**, **y**, **width**, **height**, scale | Magnify an approved window region 1–6x. |
+| `agent_visual_find` | **session_id**, **template**, tolerance | Find a workspace PNG template inside an approved window. Returns window pixel coordinates. Pixel tolerance 0–40 per RGB channel. Match at original size. |
+| `agent_visual_wait` | **session_id**, **template**, tolerance, absent, timeout_ms | Wait for a workspace PNG to appear or disappear. Pixel tolerance 0–40 per RGB channel. Match at original size. |
+| `agent_screen_annotate` | **session_id** | Number interactive controls on a fresh window capture and return references. |
+| `agent_color_picker` | **session_id**, **x**, **y**, width, height | Mean pixel color in a window region, default one pixel. |
+
+### Window actions
+
+| Command | Arguments (required in bold) | Behavior |
+| --- | --- | --- |
+| `agent_step` | **session_id**, input, sequence, expect, observe_after | Run one agent_action or a mixed sequence with optional expect and observe_after (default tree). |
+| `agent_smart_click` | **session_id**, selector, template, tolerance, x, y | Click one unique UIA selector, PNG template match or explicit window point. No blind retries. |
+| `agent_window_layout` | **session_ids**, layout | Arrange 1–8 approved windows in columns, rows or grid on primary display. Supply session_ids. |
+| `agent_focus_guard` | **session_id**, input | Inspect foreground state. Optional input runs only if the approved window is foreground. |
+| `agent_file_dialog` | **session_id**, **path**, confirm | Set a standard English/Russian file dialog filename. Optional confirm invokes Open or Save. Unlock only. |
+| `agent_open_folder` | **path**, select_file | Open an existing directory in Explorer or select a file. Workspace only unless Unlock. |
+| `agent_screenshot_save` | **session_id**, **path** | Save an approved window as a new PNG on disk. Never overwrites. |
+
+### Windows audio
+
+| Command | Arguments (required in bold) | Behavior |
+| --- | --- | --- |
+| `audio_devices` | None | List active playback and recording endpoints. |
+| `audio_sessions` | None | List audio sessions on playback endpoints. |
+| `audio_volume` | endpoint_id, session_key, volume, mute | Read or change endpoint or playback session volume (percent) and mute. Specify endpoint_id or use default output. Changes require Unlock. |
+| `audio_monitor` | endpoint_id, duration_ms | Measure peak levels on an audio endpoint. No samples stored. Microphone requires Unlock and local approval. |
+| `audio_capture` | **path**, seconds, endpoint_id | Record system playback to a new WAV for 1–10 seconds with visible local approval. Unlock only. |
+| `audio_route` | **pid**, endpoint_id | Select a playback endpoint for one app via the Windows volume mixer. Requires a unique matching app and endpoint. Unlock only. |
+
+### Project tools
+
+| Command | Arguments (required in bold) | Behavior |
+| --- | --- | --- |
+| `workspace_tree` | path, depth, exclude | List relative project tree, omit build, VCS and dependency directories. |
+| `workspace_patch` | **edits**, apply | Validate up to 20 whole-text replacements. edits require path, expected, text and observation_id. Preview unless apply=true. |
+| `workspace_diff` | **path**, text, checkpoint_id | Compare workspace text to proposed text or a checkpoint. Returns changed lines. |
+| `workspace_checkpoint` | **paths** | Save up to 20 UTF-8 files in memory until disconnect. Returns checkpoint_id. |
+| `workspace_restore` | **checkpoint_id**, **files**, apply | Preview or restore selected checkpoint files. files contain path and observation_id. Existing files only. |
+| `workspace_archive` | **operation**, **path**, paths, destination | Create ZIP of listed relative files or extract a ZIP to a new folder. No overwrite, links or traversal. |
+| `workspace_hash` | **path**, sha256 | Calculate SHA-256 for a regular file up to 64 MiB and optionally verify expected digest. |
+| `project_diagnostics` | **text** | Parse submitted Cargo JSON lines, MSBuild, test and compiler output into diagnostics. |
+| `process_monitor` | **pid**, duration_ms | Sample CPU, working set, and available GPU counters for one PID. |
+
+### Automation
+
+| Command | Arguments (required in bold) | Behavior |
+| --- | --- | --- |
+| `agent_watch` | **conditions**, match, timeout_ms | Wait until any/all conditions: exists, changed (path, sha256), exited (pid), screen_changed or stable (session_id). |
+| `agent_macro` | **operation**, name, session_id, sequence | Save, list, run or remove session-local reusable agent_action_batch sequences. Run needs explicit session_id. |
+| `agent_interrupt` | **operation** | Arm, inspect, resume or disarm pause-on-input protection for desktop actions. No keystroke contents collected. Windows can also count synthetic input. |
+
+### Usage notes
+
+- Use a new observation before editing. Preview patches and restores before setting `apply`. Checkpoints live in server memory. Keep permanent backups for important files.
+- For template matching, use a PNG at the same pixel scale as the approved window. The difference tool returns one rectangle enclosing the changes.
+- Macros are temporary. Recheck the target window after UI changes. Pause-on-input checks the Windows last-input timestamp between actions. Injected input may pause a sequence too.
+- For session volume, include the playback endpoint ID and the session identifier. Output routing depends on a uniquely identifiable application and output in the Windows mixer. English and Russian labels are supported.
+- Playback capture requires local confirmation. Microphone level measurement also requires local confirmation and does not record audio.
+

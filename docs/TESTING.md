@@ -38,3 +38,14 @@ The updater trusts the fixed GitHub repository and HTTPS. It requires GitHub SHA
 After confirmation, locMCP stages the files, stops the connection and starts a temporary helper. The helper backs up replaced files, restarts locMCP and waits up to 45 seconds for the expected version to initialize. An install or launch failure triggers rollback. In case of power loss or an incomplete rollback, retain the backup in `.locmcp-update-*/old` and recover manually. The updater does not replace Logs, workspace, or the local user settings. Reconnect manually after restart.
 
 Run the normal UI tests for local fixtures, including rollback. The optional `update::tests::live_github` test contacts GitHub. For `update::tests::real_package`, set `LOCMCP_TEST_ZIP` to the current portable ZIP path and run the test with `--ignored`.
+
+## Manual Windows checks for 0.1.7
+
+Use a disposable test folder and a dedicated test window. Run interactive checks only with the local operator present.
+
+1. Compare the names returned by `tools/list` with the client list via `policy_status`. Verify 105 unique names on Windows and check the permissions reported for the current mode.
+2. Compare two captures before and after changing a label. Verify zoom, annotations, RGB values and template coordinates at two DPI settings. For each setting capture a template at the matching scale.
+3. Test window layout, focus loss, input pause, dialog cancellation and duplicate labels. Verify macros stop on a failed step. Verify that sessions without screenshot or input permission reject those actions.
+4. Test ZIP extraction into a new directory, patch previews, changed observations and selective restore. Verify that an existing destination is preserved.
+5. With permission, test playback levels and app routing. Record initial settings and restore them afterwards. Reject a recording request and verify that no file appears. With explicit consent capture a short test tone and check the visible indicator, cancellation and WAV playback.
+
