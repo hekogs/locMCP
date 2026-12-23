@@ -141,6 +141,7 @@ pub(super) async fn bindings(s: Arc<Shared>, id: Value) -> Response {
 pub(super) async fn manage(s: Arc<Shared>, req: Value, id: Value) -> Response {
     let state = s.clone();
     let args = req["params"]["arguments"].clone();
+    let stop_control = args["operation"] == "stop";
     let result = tokio::task::spawn_blocking(move || {
         if !state.active.load(Ordering::Acquire) {
             return Err("Endpoint stopped".into());
@@ -151,6 +152,10 @@ pub(super) async fn manage(s: Arc<Shared>, req: Value, id: Value) -> Response {
     })
     .await
     .unwrap_or_else(|_| Err("Desktop manager unavailable".into()));
+    if stop_control && result.is_ok() {
+        crate::physical_input::cancel();
+        crate::activity_hud::clear();
+    }
     rpc_reply(
         id,
         match result {

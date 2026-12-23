@@ -32,6 +32,7 @@ pub struct Settings {
     pub workspace_is_default: Option<bool>,
     pub browser: Option<PathBuf>,
     pub browser_enabled: bool,
+    pub activity_hud: bool,
     pub bound_desktops: Vec<String>,
     pub local_write: bool,
     pub remote_write: bool,
@@ -48,6 +49,7 @@ impl Default for Settings {
             workspace_is_default: Some(true),
             browser: None,
             browser_enabled: true,
+            activity_hud: true,
             bound_desktops: Vec::new(),
             local_write: false,
             remote_write: false,
@@ -372,6 +374,7 @@ mod tests {
         let mut s = Settings::load_at(&path).unwrap();
         s.theme = Theme::Light;
         s.language = Language::Russian;
+        s.activity_hud = false;
         s.bound_desktops = vec![uuid::Uuid::new_v4().to_string()];
         s.browser_enabled = false;
         s.tunnel_id = "tunnel_0123456789abcdef0123456789abcdef".into();
@@ -382,6 +385,7 @@ mod tests {
         let mut loaded = Settings::load_at(&path).unwrap();
         assert!(loaded.theme == Theme::Light);
         assert_eq!(loaded.language, Language::Russian);
+        assert!(!loaded.activity_hud);
         assert_eq!(loaded.bound_desktops, s.bound_desktops);
         assert!(!loaded.browser_enabled);
         assert_eq!(loaded.tunnel_id, s.tunnel_id);
@@ -464,6 +468,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(old.language, Language::English);
+        assert!(old.activity_hud);
         assert!(old.theme == Theme::Dark);
         assert!(!old.tunnel_configured());
         assert!(

@@ -16,7 +16,7 @@ The release executable is `ui/target/release/locmcp.exe`. `./scripts/check.ps1` 
 
 Use a disposable workspace, test windows and, where needed, a separate user profile. Do not use production credentials, your usual browser profile or a live remote connection.
 
-- **Desktop:** `./scripts/check.ps1 -InteractiveDesktop` exercises desktop control and HUD rendering. Run it in an unlocked test session with a secondary Explorer desktop; the HUD test temporarily switches desktops. Manually check that Settings shows **Agent desktops → Bind** without per-feature switches.
+- **Desktop:** `./scripts/check.ps1 -InteractiveDesktop` exercises desktop control and HUD rendering. Run it in an unlocked test session with a secondary Explorer desktop; the HUD test temporarily switches desktops. Manually check that Settings shows **Agent desktops → Bind** with an independent Activity HUD toggle.
 - **Access modes:** `cargo test --locked --lib desktop_profile_permissions_follow_mode_and_revoke` checks the permission matrix, switching and revocation without sending real mouse input or capturing a live monitor.
 - **Browser:** `cargo run --locked --example browser_agent_acceptance` uses installed Edge or Chrome and local fixture pages, not a personal browser profile. See [Browser workflows](AGENT_COMMANDS.md#browser-workflows).
 - **Window OCR:** `cargo run --locked --example ocr_mcp_smoke` opens its own fixture and needs the English Windows OCR pack. Add `-- --russian` when the Russian pack is installed.
@@ -39,13 +39,26 @@ After confirmation, locMCP stages the files, stops the connection and starts a t
 
 Run the normal UI tests for local fixtures, including rollback. The optional `update::tests::live_github` test contacts GitHub. For `update::tests::real_package`, set `LOCMCP_TEST_ZIP` to the current portable ZIP path and run the test with `--ignored`.
 
-## Manual Windows checks for 0.1.7
+## Manual Windows checks for 0.1.8
 
 Use a disposable test folder and a dedicated test window. Run interactive checks only with the local operator present.
 
-1. Compare the names returned by `tools/list` with the client list via `policy_status`. Verify 105 unique names on Windows and check the permissions reported for the current mode.
+1. Compare the names returned by `tools/list` with the client list via `policy_status`. Verify 118 unique names on Windows and check the permissions reported for the current mode.
 2. Compare two captures before and after changing a label. Verify zoom, annotations, RGB values and template coordinates at two DPI settings. For each setting capture a template at the matching scale.
 3. Test window layout, focus loss, input pause, dialog cancellation and duplicate labels. Verify macros stop on a failed step. Verify that sessions without screenshot or input permission reject those actions.
 4. Test ZIP extraction into a new directory, patch previews, changed observations and selective restore. Verify that an existing destination is preserved.
 5. With permission, test playback levels and app routing. Record initial settings and restore them afterwards. Reject a recording request and verify that no file appears. With explicit consent capture a short test tone and check the visible indicator, cancellation and WAV playback.
 
+
+### Activity and pointer checks
+
+1. On Desktop 1 and a secondary desktop, make a workspace read. Check that the upper-left panel rotates its icon, uses the selected language, passes clicks through and hides after completion. Verify the toggle persists after restart.
+2. With the HUD disabled, replace a hint, clear twice, then allow a two-second hint to expire. Revoke desktop access while a hint is showing.
+3. Move a physical mouse while a foreground drag is running in a test window. Verify cancellation, button release and a fresh observation before retry. Check that background reads continue. Test shutdown during a drag and verify the user's own keys remain untouched.
+
+### Captions, catalogs and workspace operations
+
+1. Send three calls less than three seconds apart. Alternate short and long labels, add progress and finish with an automatic caption. Check for a single panel, smooth resizing, readable steps, a three-second hold after the last reply and a short fade. Check that hints still expire separately.
+2. Query the default and all seven category paths with the same test credentials. Verify the union, reject out-of-category calls and compare the actual client names with connector_diagnostics. Recheck after refreshing the connector.
+3. In a disposable workspace preview a replacement and a sync. Change one target manually and confirm stale apply_args fail. Check copy collisions, duplicates, metadata and empty directories. Verify Read cannot mutate files.
+4. On a disposable local file decline the recycle prompt and verify the file remains. With a fresh observation, confirm locally and verify the file is in the Windows Recycle Bin. Restore the test file. The automated suite simulates refusal only.

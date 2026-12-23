@@ -2,10 +2,6 @@
 use std::{
     ffi::c_void,
     ptr::{null, null_mut},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
     time::{Duration, Instant},
 };
 use windows::{
@@ -16,7 +12,6 @@ use windows::{
 };
 use windows_sys::Win32::{
     Foundation::*,
-    Graphics::Gdi::*,
     System::{JobObjects::IsProcessInJob, Threading::*},
     UI::WindowsAndMessaging::*,
 };
@@ -337,372 +332,24 @@ impl Drop for Reservation {
         }
     }
 }
-pub(crate) struct Hud {
-    stop: Arc<AtomicBool>,
-    alive: Arc<AtomicBool>,
-    visible: Arc<AtomicBool>,
-    heartbeat: Arc<std::sync::Mutex<Instant>>,
-    worker: Option<std::thread::JoinHandle<()>>,
-}
+pub(crate) struct Hud(String);
 impl Hud {
     pub(crate) fn start(id: String) -> Result<Self> {
-        let stop = Arc::new(AtomicBool::new(false));
-        let alive = Arc::new(AtomicBool::new(false));
-        let visible = Arc::new(AtomicBool::new(false));
-        let heartbeat = Arc::new(std::sync::Mutex::new(Instant::now()));
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        let (flag, life, show, beat) = (
-            stop.clone(),
-            alive.clone(),
-            visible.clone(),
-            heartbeat.clone(),
-        );
-        let target = id.clone();
-        let worker = std::thread::Builder::new()
-            .name("locmcp-explorer-hud".into())
-            .spawn(move || run_hud(&target, flag, life, show, beat, tx))
-            .map_err(|e| e.to_string())?;
-        let hud = Self {
-            stop,
-            alive,
-            visible,
-            heartbeat,
-            worker: Some(worker),
-        };
-        rx.recv_timeout(Duration::from_secs(3))
-            .map_err(|_| "HUD startup timed out")??;
-        let until = Instant::now() + Duration::from_secs(2);
-        while crate::virtual_desktops::current_id().as_deref() == Ok(id.as_str()) && !hud.visible()
-        {
-            if !hud.active() || Instant::now() >= until {
-                return Err("HUD not visible on active desktop".into());
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        Ok(hud)
+        guid(&id)?;
+        Ok(Self(id))
     }
     pub(crate) fn active(&self) -> bool {
-        self.alive.load(Ordering::Acquire)
-            && !self.stop.load(Ordering::Acquire)
-            && self
-                .heartbeat
-                .lock()
-                .is_ok_and(|t| t.elapsed() < Duration::from_secs(1))
+        crate::virtual_desktops::current_id().is_ok()
     }
     pub(crate) fn visible(&self) -> bool {
-        self.active() && self.visible.load(Ordering::Acquire)
+        crate::activity_hud::visible()
+            && crate::virtual_desktops::current_id().as_deref() == Ok(self.0.as_str())
     }
-}
-impl Drop for Hud {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        if let Some(w) = self.worker.take() {
-            let _ = w.join();
-        }
-    }
-}
-fn edges(r: RECT) -> [RECT; 4] {
-    let t = 4;
-    [
-        RECT {
-            bottom: r.top + t,
-            ..r
-        },
-        RECT {
-            top: r.bottom - t,
-            ..r
-        },
-        RECT {
-            right: r.left + t,
-            ..r
-        },
-        RECT {
-            left: r.right - t,
-            ..r
-        },
-    ]
-}
-fn monitors() -> Vec<RECT> {
-    unsafe extern "system" fn visit(_: HMONITOR, _: HDC, r: *mut RECT, p: isize) -> i32 {
-        unsafe {
-            if !r.is_null() {
-                (&mut *(p as *mut Vec<RECT>)).push(*r);
-            }
-            1
-        }
-    }
-    let mut v = Vec::new();
-    unsafe {
-        EnumDisplayMonitors(
-            null_mut(),
-            null(),
-            Some(visit),
-            (&mut v as *mut Vec<RECT>) as isize,
-        );
-    }
-    v
-}
-struct BorderWindows(Vec<HWND>);
-impl Drop for BorderWindows {
-    fn drop(&mut self) {
-        for h in self.0.drain(..) {
-            unsafe {
-                DestroyWindow(h);
-            }
-        }
-    }
-}
-impl BorderWindows {
-    fn create(rects: &[RECT]) -> Result<Self> {
-        if rects.is_empty() || rects.len() > 64 {
-            return Err("HUD display layout unavailable".into());
-        }
-        let class = "STATIC\0".encode_utf16().collect::<Vec<_>>();
-        let title = "locMCP Agent Desktop border\0"
-            .encode_utf16()
-            .collect::<Vec<_>>();
-        let mut result = Self(Vec::new());
-        for r in rects {
-            let width = r.right - r.left;
-            let height = r.bottom - r.top;
-            if width <= 0 || height <= 0 || width as i64 * height as i64 > 1_000_000 {
-                return Err("Invalid HUD geometry".into());
-            }
-            unsafe {
-                let h = CreateWindowExW(
-                    WS_EX_LAYERED
-                        | WS_EX_TRANSPARENT
-                        | WS_EX_TOOLWINDOW
-                        | WS_EX_NOACTIVATE
-                        | WS_EX_TOPMOST,
-                    class.as_ptr(),
-                    title.as_ptr(),
-                    WS_POPUP,
-                    r.left,
-                    r.top,
-                    width,
-                    height,
-                    null_mut(),
-                    null_mut(),
-                    null_mut(),
-                    null(),
-                );
-                if h.is_null() {
-                    return Err("HUD window unavailable".into());
-                }
-                result.0.push(h);
-                if !paint_edge(h, *r) {
-                    return Err("HUD layer rendering failed".into());
-                }
-            }
-        }
-        Ok(result)
-    }
-    fn show(&self, id: &str) -> Result<()> {
-        for h in &self.0 {
-            if crate::virtual_desktops::current_id().as_deref() != Ok(id) {
-                return Err("Desktop changed while showing HUD".into());
-            }
-            if unsafe {
-                SetWindowPos(
-                    *h,
-                    HWND_TOPMOST,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                )
-            } == 0
-            {
-                return Err("HUD could not be shown".into());
-            }
-        }
-        Ok(())
-    }
-}
-unsafe fn paint_edge(hwnd: HWND, r: RECT) -> bool {
-    unsafe {
-        let width = r.right - r.left;
-        let height = r.bottom - r.top;
-        let screen = GetDC(null_mut());
-        if screen.is_null() {
-            return false;
-        }
-        let dc = CreateCompatibleDC(screen);
-        if dc.is_null() {
-            ReleaseDC(null_mut(), screen);
-            return false;
-        }
-        let mut info: BITMAPINFO = std::mem::zeroed();
-        info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-        info.bmiHeader.biWidth = width;
-        info.bmiHeader.biHeight = -height;
-        info.bmiHeader.biPlanes = 1;
-        info.bmiHeader.biBitCount = 32;
-        info.bmiHeader.biCompression = BI_RGB;
-        let mut bits = null_mut();
-        let bitmap = CreateDIBSection(screen, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-        let mut ok = false;
-        if !bitmap.is_null() && !bits.is_null() {
-            std::slice::from_raw_parts_mut(bits.cast::<u32>(), (width * height) as usize)
-                .fill(0xff46adff);
-            let old = SelectObject(dc, bitmap);
-            let pos = POINT {
-                x: r.left,
-                y: r.top,
-            };
-            let src = POINT { x: 0, y: 0 };
-            let size = SIZE {
-                cx: width,
-                cy: height,
-            };
-            let blend = BLENDFUNCTION {
-                BlendOp: AC_SRC_OVER as u8,
-                BlendFlags: 0,
-                SourceConstantAlpha: 255,
-                AlphaFormat: AC_SRC_ALPHA as u8,
-            };
-            ok =
-                UpdateLayeredWindow(hwnd, screen, &pos, &size, dc, &src, 0, &blend, ULW_ALPHA) != 0;
-            SelectObject(dc, old);
-        }
-        if !bitmap.is_null() {
-            DeleteObject(bitmap);
-        }
-        DeleteDC(dc);
-        ReleaseDC(null_mut(), screen);
-        ok
-    }
-}
-fn run_hud(
-    id: &str,
-    stop: Arc<AtomicBool>,
-    alive: Arc<AtomicBool>,
-    visible: Arc<AtomicBool>,
-    heartbeat: Arc<std::sync::Mutex<Instant>>,
-    ready: std::sync::mpsc::SyncSender<Result<()>>,
-) {
-    let initial: Vec<_> = monitors().into_iter().flat_map(edges).collect();
-    let initial_windows = match BorderWindows::create(&initial) {
-        Ok(v) => v,
-        Err(e) => {
-            let _ = ready.send(Err(e));
-            return;
-        }
-    };
-    drop(initial_windows);
-    alive.store(true, Ordering::Release);
-    if let Ok(mut t) = heartbeat.lock() {
-        *t = Instant::now();
-    }
-    let _ = ready.send(Ok(()));
-    let mut active_windows: Option<BorderWindows> = None;
-    let mut previous: Vec<RECT> = Vec::new();
-    while !stop.load(Ordering::Acquire) {
-        unsafe {
-            let mut msg: MSG = std::mem::zeroed();
-            while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-        }
-        let current = match crate::virtual_desktops::current_id() {
-            Ok(v) => v,
-            Err(_) => break,
-        };
-        if current == id {
-            let rects: Vec<_> = monitors().into_iter().flat_map(edges).collect();
-            let same = rects.len() == previous.len()
-                && rects.iter().zip(&previous).all(|(a, b)| {
-                    a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom
-                });
-            if active_windows.is_none() || !same {
-                active_windows.take();
-                visible.store(false, Ordering::Release);
-                if !Shell::open()
-                    .and_then(|s| s.current_id())
-                    .is_ok_and(|v| guid(id).is_ok_and(|g| g == v))
-                {
-                    break;
-                }
-                let windows = match BorderWindows::create(&rects) {
-                    Ok(v) => v,
-                    Err(_) => break,
-                };
-                if stop.load(Ordering::Acquire) {
-                    break;
-                }
-                if windows.show(id).is_err() {
-                    if crate::virtual_desktops::current_id().as_deref() != Ok(id) {
-                        continue;
-                    }
-                    break;
-                }
-                previous = rects;
-                active_windows = Some(windows);
-                visible.store(true, Ordering::Release);
-            }
-            if active_windows
-                .as_ref()
-                .is_some_and(|v| v.0.iter().any(|h| unsafe { IsWindow(*h) == 0 }))
-            {
-                break;
-            }
-        } else {
-            active_windows.take();
-            visible.store(false, Ordering::Release);
-        }
-        if let Ok(mut t) = heartbeat.lock() {
-            *t = Instant::now();
-        } else {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(75));
-    }
-    visible.store(false, Ordering::Release);
-    alive.store(false, Ordering::Release);
-    drop(active_windows);
 }
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn border_geometry() {
-        let r = RECT {
-            left: -100,
-            top: 0,
-            right: 100,
-            bottom: 100,
-        };
-        let e = edges(r);
-        assert_eq!(e[0].bottom, 4);
-        assert_eq!(e[1].top, 96);
-        assert_eq!(e[2].right, -96);
-        assert_eq!(e[3].left, 96);
-    }
-    #[test]
-    fn hud_layers_release_without_switching() {
-        let layout = edges(RECT {
-            left: -2000,
-            top: -2000,
-            right: -1680,
-            bottom: -1760,
-        });
-        let layers = BorderWindows::create(&layout).unwrap();
-        let handles = layers.0.clone();
-        assert_eq!(handles.len(), 4);
-        for &hwnd in &handles {
-            unsafe {
-                assert_eq!(IsWindowVisible(hwnd), 0);
-                let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-                let expected = WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_LAYERED;
-                assert_eq!(style & expected, expected);
-            }
-        }
-        drop(layers);
-        assert!(handles.into_iter().all(|h| unsafe { IsWindow(h) == 0 }));
-    }
+    use std::sync::Arc;
     #[test]
     #[ignore = "Interactive Windows display required; briefly switches desktops and restores the original"]
     fn real_hud_pixels() {
@@ -733,27 +380,6 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(100));
             }
             false
-        }
-        fn blue_edges() -> (usize, usize) {
-            let rects: Vec<_> = monitors().into_iter().flat_map(edges).collect();
-            let mut count = 0;
-            unsafe {
-                let dc = GetDC(null_mut());
-                if !dc.is_null() {
-                    for r in &rects {
-                        let (x, y) = (
-                            r.left + (r.right - r.left) / 2,
-                            r.top + (r.bottom - r.top) / 2,
-                        );
-                        let c = GetPixel(dc, x, y);
-                        if c == 0x00ffad46 {
-                            count += 1;
-                        }
-                    }
-                    ReleaseDC(null_mut(), dc);
-                }
-            }
-            (count, rects.len())
         }
         let ds = crate::virtual_desktops::discover().unwrap();
         let target = ds
@@ -787,94 +413,21 @@ mod tests {
                 )
                 .unwrap()
         };
-        let hud_visible = || call("status")["hud_visible"] == true;
-        assert!(lease["hud_ready"] == true && lease["hud_visible"] == false);
         let restore = Restore {
             shell: &shell,
             id: original,
             target: target_id,
         };
+        assert_eq!(lease["hud_visible"], false);
         switch(&shell, &target_id).unwrap();
-        assert!(
-            until(|| shell.current_id().is_ok_and(|v| v == target_id) && hud_visible()),
-            "HUD did not become visible"
-        );
-        assert!(
-            until(|| {
-                let (n, total) = blue_edges();
-                total > 0 && n == total
-            }),
-            "Actual screen-edge pixels not blue: {:?}",
-            blue_edges()
-        );
-        println!(
-            "Active desktop: {:?} blue screen edges verified",
-            blue_edges()
-        );
-        switch(&shell, &original).unwrap();
-        assert!(
-            until(|| shell.current_id().is_ok_and(|v| v == original) && !hud_visible()),
-            "HUD did not hide on original desktop"
-        );
-        assert_eq!(call("status")["hud_ready"], true);
-        println!("Returned to original desktop; HUD hidden, lease ready.");
-        switch(&shell, &target_id).unwrap();
-        assert!(until(|| hud_visible() && {
-            let (n, t) = blue_edges();
-            t > 0 && n == t
-        }));
-        assert_eq!(call("stop")["state"], "released");
-        assert!(
-            until(|| !hud_visible() && {
-                let (n, t) = blue_edges();
-                t > 0 && n == 0
-            }),
-            "HUD remained after stop"
-        );
-        println!("Stopped: all blue edge samples removed {:?}", blue_edges());
+        assert!(until(|| shell.current_id().is_ok_and(|v| v == target_id)));
+        assert_eq!(call("status")["hud_visible"], false);
+        crate::activity_hud::test_panel();
+        assert!(until(|| call("status")["hud_visible"] == true));
+        crate::activity_hud::reset();
+        assert!(until(|| call("status")["hud_visible"] == false));
+        call("stop");
         assert_eq!(Reservation::pool_state(&target.id), "free");
-        let next = manager
-            .call(
-                workspace.root(),
-                mode.clone(),
-                &serde_json::json!({"operation":"start","desktop_number":2}),
-            )
-            .unwrap();
-        assert_ne!(next["lease_id"], *lease_id);
-        assert_eq!(next["hud_visible"], true);
-        assert!(
-            until(|| {
-                let (n, t) = blue_edges();
-                t > 0 && n == t
-            }),
-            "HUD not restored"
-        );
-        println!(
-            "New lease: actual blue edge samples restored {:?}",
-            blue_edges()
-        );
-        assert_eq!(
-            manager
-                .call(
-                    workspace.root(),
-                    mode.clone(),
-                    &serde_json::json!({"operation":"stop","lease_id":next["lease_id"]})
-                )
-                .unwrap()["state"],
-            "released"
-        );
-        assert!(
-            until(|| {
-                let (n, t) = blue_edges();
-                t > 0 && n == 0
-            }),
-            "HUD remained on screen after stop"
-        );
-        assert_eq!(Reservation::pool_state(&target.id), "free");
-        println!(
-            "HUD removed after stop; remaining blue sample count {:?}",
-            blue_edges()
-        );
         std::fs::remove_dir_all(root).unwrap();
         switch(&shell, &original).unwrap();
         assert!(until(|| shell.current_id().is_ok_and(|v| v == original)));

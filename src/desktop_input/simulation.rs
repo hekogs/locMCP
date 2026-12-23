@@ -5,6 +5,18 @@ use windows_sys::Win32::{
     Foundation::{HWND, POINT},
     UI::Input::KeyboardAndMouse::*,
 };
+fn inject(input: &[INPUT]) -> usize {
+    unsafe {
+        SendInput(
+            input.len() as u32,
+            input.as_ptr(),
+            size_of::<INPUT>() as i32,
+        ) as usize
+    }
+}
+fn mouse_ready() -> Result<()> {
+    Ok(())
+}
 mod events {
     include!("events.rs");
 }

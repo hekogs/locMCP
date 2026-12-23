@@ -7,14 +7,14 @@
   <a href="https://github.com/hekogs/locMCP/releases"><img src="https://img.shields.io/github/downloads/hekogs/locMCP/total" alt="Downloads"></a>
   <img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-22B8FF" />
   <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%20x64-2563EB" />
-  <img alt="MCP tools" src="https://img.shields.io/badge/MCP%20tools-105-2DE0D8" />
+  <img alt="MCP tools" src="https://img.shields.io/badge/MCP%20tools-118-2DE0D8" />
 </p>
 
 <p align="center"><b>English</b> · <a href="README.ru.md">Русский</a></p>
 
 # locMCP
 
-locMCP is an open-source MCP gateway for Windows, built with Rust and GPUI. It connects ChatGPT to the local Windows environment, providing 105 MCP tools for working with files, the terminal, the browser, and the desktop.
+locMCP is an open-source MCP gateway for Windows, built with Rust and GPUI. It connects ChatGPT to the local Windows environment, providing 118 MCP tools for working with files, the terminal, the browser, and the desktop.
 
 > [!IMPORTANT]
 > By default, locMCP operates in **read-only** mode. Extended capabilities require explicit user permission, and access rights are managed directly within the application.
@@ -92,7 +92,7 @@ ChatGPT / MCP Client
     ↕ OpenAI Secure MCP Tunnel
 locMCP Core (Rust)
     ├── MCP Server
-    │   ├── Catalog of 105 MCP tools
+    │   ├── Catalog of 118 MCP tools
     │   └── Permission enforcement
     ├── Workspace
     │   └── File operations
@@ -113,9 +113,9 @@ locMCP UI (GPUI)
 
 ## MCP Tools
 
-The current version of locMCP provides **105 MCP tools**, divided into the following categories:
+The current version of locMCP provides **118 MCP tools**, divided into the following categories:
 - Policy & Registries - permission checks and management of tasks, artifacts, and Skills.
-- Workspace - reading, searching, creating, editing, and moving files.
+- Workspace — read, search, create, edit, move, copy and recycle files. Compare folders, preview replacements, sync selected files, inspect metadata and find duplicates.
 - Terminal - terminal session management.
 - Browser - browser interaction and browser session management.
 - Windows vision and automation — screenshot comparison, template matching, window layouts, event waits and macros.
@@ -140,7 +140,11 @@ Bound desktops form a shared pool. Each agent receives a separate available desk
 
 Bindings are stored locally and use unique Windows virtual desktop identifiers (GUIDs), allowing them to persist when desktops are reordered or locMCP is restarted.
 
-A light blue frame (HUD) is displayed while desktop control is active, serving as a visual indicator of agent activity.
+The optional **Activity HUD** shows the current MCP operation in the upper-left corner of the active desktop, including Desktop 1. Turn it off under **Settings → Agent desktops**. Text hints expire automatically and work independently of this setting.
+
+The panel adapts to the text width, fades in and changes captions smoothly. Consecutive calls reuse it. It stays visible for three seconds after the last call finishes, then fades out. A client can supply a public `activity_label` and a known step via `activity_progress`. Otherwise locMCP uses a local description. Keep private data out of captions.
+
+Use `tool_catalog`, `tool_search`, `tool_inspect` and `connector_diagnostics` to compare server tools with the client. The default endpoint is `/mcp`. Clients that load only part of the catalog can use smaller endpoints such as `/mcp/files` or `/mcp/vision`. See [Agent commands](docs/AGENT_COMMANDS.md) for details.
 
 Application, browser, and terminal sessions have their own lifecycles, independent of virtual desktop control.
 
@@ -156,7 +160,7 @@ Application, browser, and terminal sessions have their own lifecycles, independe
 - **Safe file editing.** When modifying existing files in restricted modes, locMCP verifies that the observed file state is still current, preventing edits to stale versions and accidental overwrites.
 - **Process management.** Terminal and application sessions are managed through internal locMCP identifiers. The number of active sessions and their execution history are limited.
 - **Windows Computer Use.** Interaction with application interfaces is based on Windows UI Automation. UI element references are tied to the current window state and the corresponding session. Changes in the interface state may require a fresh observation.
-- **Agent Desktop.** Additional virtual desktops are reserved for individual agents. A visual HUD indicates active desktop control. This mechanism is not a system sandbox.
+- **Agent Desktop.** Additional virtual desktops are reserved for individual agents. This mechanism is not a system sandbox.
 - **Browser Automation.** locMCP uses its own managed Chromium sessions through the Chrome DevTools Protocol (CDP). Connecting to the user's existing personal browser session is not supported.
 - **Task Rooms.** Task state is stored locally and bound to the selected workspace. Task access is verified using separate identifiers and permissions.
 - **Artifacts.** Published artifacts are stored as separate immutable copies. Limits apply to their size, retention period, and total data volume.

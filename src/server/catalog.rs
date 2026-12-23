@@ -249,6 +249,10 @@ fn build_catalog() -> Vec<Value> {
     list.extend(super::router::extra::tools().iter().cloned());
     #[cfg(windows)]
     for entry in &mut list {
+        let props = &mut entry["inputSchema"]["properties"];
+        props["activity_label"] = json!({"type":"string","minLength":1,"maxLength":96,"description":"Short public desktop status in the user's language. Never include secrets or private data."});
+        props["activity_progress"] = json!({"type":"object","properties":{"current":{"type":"integer","minimum":1,"maximum":1000000},"total":{"type":"integer","minimum":1,"maximum":1000000},"label":{"type":"string","maxLength":48,"description":"Optional public phase name"}},"required":["current","total"],"additionalProperties":false});
+
         if entry["name"] != "agent_session" {
             let description = if entry["name"] == "agent_trace" {
                 "Read this activity history instead of a window session."

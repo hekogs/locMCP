@@ -121,6 +121,7 @@ fn target(p: POINT) -> Result<(HWND, u32)> {
     }
     Ok(t)
 }
+use crate::physical_input::{check as mouse_ready, send as inject};
 mod events;
 pub(crate) use events::{pointer, send_keys};
 #[cfg(test)]

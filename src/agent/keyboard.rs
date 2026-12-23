@@ -106,12 +106,10 @@ impl Session {
                 if GetForegroundWindow() != self.hwnd.0 {
                     return Err("TARGET_NOT_FOREGROUND".into());
                 }
-                if SendInput(
-                    inputs.len() as u32,
-                    inputs.as_ptr(),
-                    std::mem::size_of::<INPUT>() as i32,
-                ) != inputs.len() as u32
-                {
+                if inputs.iter().any(|e| e.r#type == INPUT_MOUSE) {
+                    crate::physical_input::check()?;
+                }
+                if crate::physical_input::send(inputs) != inputs.len() {
                     return Err("INPUT_INCOMPLETE: verify target state before retry".into());
                 }
                 Ok(())
@@ -149,6 +147,7 @@ impl Session {
                     if hit.is_null() || GetAncestor(hit, GA_ROOT) != self.hwnd.0 {
                         return Err("POINT_OCCLUDED".into());
                     }
+                    crate::physical_input::check()?;
                     if SetCursorPos(pt.x, pt.y) == 0 {
                         return Err("CURSOR_MOVE_FAILED".into());
                     }
@@ -218,7 +217,11 @@ impl Session {
                     {
                         return Err("FOCUS_CHANGED".into());
                     }
+                    let generation = crate::physical_input::generation();
                     for unit in value.encode_utf16() {
+                        if generation != crate::physical_input::generation() {
+                            return Err("INPUT_CANCELLED: text may be partial".into());
+                        }
                         let focused = native(self.ui.GetFocusedElement())?;
                         if !allowed(&focused)
                             || !native(self.ui.CompareElements(&focused, item))?.as_bool()

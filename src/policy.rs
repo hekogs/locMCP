@@ -433,6 +433,56 @@ impl Workspace {
     pub(crate) fn resolve_existing(&self, path: &str) -> Result<PathBuf> {
         self.resolve(path, false)
     }
+    #[cfg(windows)]
+    pub(crate) fn pinned_directory(&self, path: &str) -> Result<(PathBuf, Vec<fs::File>)> {
+        let p = self.resolve(path, false)?;
+        let locks = self.lock_directory_chain(&p)?;
+        Ok((p, locks))
+    }
+    #[cfg(windows)]
+    pub(crate) fn output_exists(&self, path: &str) -> Result<bool> {
+        let p = self.resolve(path, true)?;
+        let _locks = self.lock_directory_chain(p.parent().ok_or("Missing parent")?)?;
+        match fs::symlink_metadata(p) {
+            Ok(_) => {
+                self.info(path)?;
+                Ok(true)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+    #[cfg(windows)]
+    pub(crate) fn sync_observed(
+        &self,
+        mode: Mode,
+        path: &str,
+        bytes: &[u8],
+        version: &str,
+    ) -> Result<()> {
+        if !mode.can_write() || bytes.len() > 64 << 20 {
+            return Err("Invalid sync operation".into());
+        }
+        let p = self.resolve(path, false)?;
+        let _locks = self.lock_directory_chain(p.parent().ok_or("Missing parent")?)?;
+        let mut f = guarded_options(true).open(&p).map_err(|e| e.to_string())?;
+        checked_file_identity(&self.root, &f, self.sensitive_allowed)?;
+        if file_version(&mut f)? != version {
+            return Err("Destination changed".into());
+        }
+        let mut previous = Vec::new();
+        f.read_to_end(&mut previous).map_err(|e| e.to_string())?;
+        let mut save = |data: &[u8]| -> std::io::Result<()> {
+            f.seek(SeekFrom::Start(0))?;
+            f.write_all(data)?;
+            f.set_len(data.len() as u64)?;
+            f.sync_all()
+        };
+        if let Err(e) = save(bytes) {
+            return Err(format!("Sync failed: {e}. Restore: {:?}", save(&previous)));
+        }
+        Ok(())
+    }
     pub fn list(&self, path: &str) -> Result<Vec<String>> {
         let p = self.resolve(path, false)?;
         let mut entries = Vec::new();

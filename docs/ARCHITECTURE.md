@@ -1,16 +1,20 @@
-# locMCP 0.1.6 on Windows
+# locMCP 0.1.8 on Windows
 
 The Rust core owns workspaces, endpoints and agent sessions. The GPUI application selects the active endpoint, mode and workspace. The server runs independently of the GPUI application.
 
 ## Discovery and execution
 
-The Windows `tools/list` response contains 105 entries. Its names, descriptions, schemas, annotations and order remain constant across mode and permission changes. Initialization advertises `listChanged: false`. Each response carries the caller's JSON-RPC id.
+The default Windows `tools/list` response contains 118 entries. Its names, descriptions, schemas, annotations and order remain constant across mode and permission changes. Initialization advertises `listChanged: false`. Each response carries the caller's JSON-RPC id.
 
 - `src/server.rs` owns shared state, startup, local approvals, revocation and shutdown.
 - `src/server/catalog.rs` constructs the process-wide catalog and serialized result lazily. The catalog fingerprint covers the ordered array of tools.
 - `policy_status.available_tools` is computed for the current connection. The Grants filter uses current mode and permission flags. Status also incorporates registry operations and connection-specific restrictions.
 - `src/server/router.rs` handles HTTP, JSON-RPC, audit metadata and dispatch. The handlers under `src/server/router/` check mode, grants, session identity and other operation-specific conditions at execution. Discovery grants no access.
 - `src/server/artifacts.rs` handles download links, screenshot publication and trace export.
+
+- `src/server/discovery.rs` derives seven smaller endpoint catalogs from the same definitions. Endpoint filtering applies to listing and execution. Every call still requires normal authentication and grants. The server can compare an explicit client list but cannot inspect or refresh a remote connector's cache.
+- `src/activity_hud.rs` shows the latest active call and holds its caption for three seconds when all calls finish. Caller-provided captions and step counts are public display data. The router strips them before tool execution.
+- `src/server/router/extra/bulk.rs` handles bounded workspace operations. Replacement and sync previews produce arguments tied to observed versions of existing files.
 
 ## Modes and lifetime
 

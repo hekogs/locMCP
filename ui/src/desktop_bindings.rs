@@ -90,7 +90,22 @@ impl Console {
             }
         }
     }
-    pub(super) fn desktop_bindings_panel(&self, p: Palette, cx: &mut Context<Self>) -> gpui::Div {
+    fn toggle_hud(&mut self, cx: &mut Context<Self>) {
+        self.hud_motion.toggle(self.settings.activity_hud);
+        self.settings.activity_hud = !self.settings.activity_hud;
+        locmcp_core::activity_hud::configure(
+            self.settings.activity_hud,
+            self.settings.language == Language::Russian,
+        );
+        self.persist("HUD preference saved.");
+        cx.notify();
+    }
+    pub(super) fn desktop_bindings_panel(
+        &self,
+        p: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let l = self.settings.language;
         let busy = self.desktop_bindings_busy();
         let bind = action(p, "bind-current-desktop", l.text("Bind"))
@@ -104,11 +119,44 @@ impl Console {
                     }),
                 )
             });
-        let mut section = div().flex().flex_col().gap_2().child(
-            row()
-                .child(section_title(p, l.text("Agent desktops")))
-                .child(bind),
-        );
+        let mut section = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                row()
+                    .child(section_title(p, l.text("Agent desktops")))
+                    .child(bind),
+            )
+            .child(
+                row().child(l.text("Activity HUD")).child(
+                    toggle_switch::view(
+                        p,
+                        l,
+                        "hud-toggle",
+                        self.settings.activity_hud,
+                        &self.hud_motion,
+                        &self.hud_focus,
+                        window,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            this.hud_focus.focus(window);
+                            this.toggle_hud(cx);
+                        }),
+                    )
+                    .on_key_down(cx.listener(
+                        |this, event: &gpui::KeyDownEvent, _, cx| {
+                            if matches!(event.keystroke.key.as_str(), "space" | "enter")
+                                && !event.is_held
+                            {
+                                this.toggle_hud(cx);
+                            }
+                        },
+                    )),
+                ),
+            );
         if let Some(message) = &self.desktop_binding_feedback {
             section = section.child(small(p, l.message(message)));
         }

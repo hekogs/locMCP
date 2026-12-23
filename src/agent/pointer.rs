@@ -215,6 +215,7 @@ impl Session {
             if user_input() {
                 return Err("USER_INPUT_ACTIVE".into());
             }
+            crate::physical_input::check()?;
             if SetCursorPos(x, y) == 0 {
                 return Err("CURSOR_MOVE_FAILED".into());
             }
@@ -239,38 +240,25 @@ impl Session {
                     },
                 },
             };
-            let (inputs, release) = if let Some(delta) = delta {
-                (vec![mouse(MOUSEEVENTF_WHEEL, delta as u32)], None)
+            let inputs = if let Some(delta) = delta {
+                vec![mouse(MOUSEEVENTF_WHEEL, delta as u32)]
             } else if op == "point_right_click" {
-                (
-                    vec![
-                        mouse(MOUSEEVENTF_RIGHTDOWN, 0),
-                        mouse(MOUSEEVENTF_RIGHTUP, 0),
-                    ],
-                    Some(MOUSEEVENTF_RIGHTUP),
-                )
+                vec![
+                    mouse(MOUSEEVENTF_RIGHTDOWN, 0),
+                    mouse(MOUSEEVENTF_RIGHTUP, 0),
+                ]
             } else {
                 let mut v = vec![mouse(MOUSEEVENTF_LEFTDOWN, 0), mouse(MOUSEEVENTF_LEFTUP, 0)];
                 if op == "point_double_click" {
                     v.extend([mouse(MOUSEEVENTF_LEFTDOWN, 0), mouse(MOUSEEVENTF_LEFTUP, 0)]);
                 }
-                (v, Some(MOUSEEVENTF_LEFTUP))
+                v
             };
             if GetForegroundWindow() != self.hwnd.0 {
                 return Err("TARGET_NOT_FOREGROUND".into());
             }
-            let n = SendInput(
-                inputs.len() as u32,
-                inputs.as_ptr(),
-                std::mem::size_of::<INPUT>() as i32,
-            );
-            if n != inputs.len() as u32 {
-                if n > 0
-                    && let Some(f) = release
-                {
-                    let up = mouse(f, 0);
-                    let _ = SendInput(1, &up, std::mem::size_of::<INPUT>() as i32);
-                }
+            crate::physical_input::check()?;
+            if crate::physical_input::send(&inputs) != inputs.len() {
                 return Err("INPUT_INCOMPLETE: verify target before retry".into());
             }
             self.cursor.show(x, y, crate::agent_cursor::Motion::Click);

@@ -40,7 +40,7 @@ impl Guard {
             None => false,
         };
         Ok(
-            json!({"armed":state.is_some(),"paused":paused,"scope":"between desktop commands; Windows may include synthesized input"}),
+            json!({"physical_mouse_active":crate::physical_input::moving(),"automatic_mouse_pause":true,"armed":state.is_some(),"paused":paused,"scope":"between desktop commands; Windows may include synthesized input"}),
         )
     }
 }

@@ -14,7 +14,7 @@ fn checkpoint(x: &Access, id: &str, path: &str) -> R<String> {
         .ok_or("Unknown checkpoint, mode or file".into())
 }
 
-fn change(x: &Access, a: &Value, restore: bool) -> R<Value> {
+pub(super) fn change(x: &Access, a: &Value, restore: bool) -> R<Value> {
     let apply = a["apply"] == true;
     let mut changes = Vec::new();
     let mut paths = Vec::new();

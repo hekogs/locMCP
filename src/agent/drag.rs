@@ -221,12 +221,16 @@ impl Session {
                         },
                     },
                 };
-                if SendInput(1, &event, std::mem::size_of::<INPUT>() as i32) != 1 {
+                if flags != MOUSEEVENTF_LEFTUP {
+                    crate::physical_input::check()?;
+                }
+                if crate::physical_input::send(&[event]) != 1 {
                     return Err("INPUT_INCOMPLETE".into());
                 }
                 Ok(())
             };
             let verify = || -> Result<()> {
+                crate::physical_input::check()?;
                 if !active() || GetForegroundWindow() != self.hwnd.0 {
                     return Err("TARGET_NOT_FOREGROUND_OR_REVOKED".into());
                 }
@@ -306,7 +310,7 @@ impl Session {
                     },
                 };
                 let cancel = [key(0), key(KEYEVENTF_KEYUP)];
-                SendInput(2, cancel.as_ptr(), std::mem::size_of::<INPUT>() as i32);
+                crate::physical_input::send(&cancel);
             }
             let release = send(MOUSEEVENTF_LEFTUP);
             if result.is_err() || release.is_err() {
@@ -432,17 +436,24 @@ impl Session {
             if GetForegroundWindow() != self.hwnd.0 {
                 return Err("TARGET_NOT_FOREGROUND".into());
             }
-            let sent = SendInput(
-                input.len() as u32,
-                input.as_ptr(),
-                std::mem::size_of::<INPUT>() as i32,
-            );
-            if sent != input.len() as u32 {
-                if sent > 1 {
-                    let release = mouse(MOUSEEVENTF_LEFTUP, 0, 0);
-                    SendInput(1, &release, std::mem::size_of::<INPUT>() as i32);
+            crate::physical_input::check()?;
+            let generation = crate::physical_input::generation();
+            for event in &input {
+                if generation != crate::physical_input::generation() {
+                    crate::physical_input::release_owned();
+                    return Err("DRAG_CANCELLED".into());
                 }
-                return Err("DRAG_INCOMPLETE: inspect result".into());
+                if let Err(e) = crate::physical_input::check() {
+                    crate::physical_input::release_owned();
+                    return Err(e);
+                }
+                if GetForegroundWindow() != self.hwnd.0
+                    || crate::physical_input::send(std::slice::from_ref(event)) != 1
+                {
+                    crate::physical_input::release_owned();
+                    return Err("DRAG_INCOMPLETE: inspect result".into());
+                }
+                std::thread::sleep(Duration::from_millis(8));
             }
         }
         Ok(())

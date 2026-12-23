@@ -6,6 +6,7 @@ use std::{
 };
 type R<T> = Result<T, String>;
 mod audio;
+mod bulk;
 mod desktop;
 mod files;
 mod vision;
@@ -35,12 +36,27 @@ pub(in crate::server) fn permitted(
     input: bool,
 ) -> bool {
     match n {
-        "workspace_tree" | "workspace_diff" | "workspace_hash" | "project_diagnostics" => true,
+        "tool_catalog"
+        | "tool_inspect"
+        | "tool_search"
+        | "connector_diagnostics"
+        | "workspace_compare"
+        | "workspace_metadata"
+        | "workspace_find_duplicates"
+        | "workspace_tree"
+        | "workspace_diff"
+        | "workspace_hash"
+        | "project_diagnostics" => true,
         n if n.starts_with("workspace_") => m.can_write(),
         "audio_capture" | "audio_route" => m == Mode::Unlock && desktop,
         "agent_file_dialog" => m == Mode::Unlock && window && (input || desktop),
         "agent_open_folder" => m.can_control() && desktop,
-        "agent_watch" | "agent_interrupt" | "agent_macro" | "process_monitor" => m.can_control(),
+        "agent_note"
+        | "agent_overlay_clear"
+        | "agent_watch"
+        | "agent_interrupt"
+        | "agent_macro"
+        | "process_monitor" => m.can_control(),
         "agent_window_layout" | "agent_focus_guard" | "agent_step" | "agent_smart_click" => {
             window && (input || desktop)
         }
@@ -128,7 +144,14 @@ async fn execute(s: Arc<Shared>, n: &str, a: Value) -> R<Value> {
             | "agent_file_dialog"
     ) || (n == "agent_macro" && a["operation"] == "run");
     let needs_session = n.starts_with("agent_")
-        && !matches!(n, "agent_open_folder" | "agent_interrupt" | "agent_watch")
+        && !matches!(
+            n,
+            "agent_open_folder"
+                | "agent_interrupt"
+                | "agent_watch"
+                | "agent_note"
+                | "agent_overlay_clear"
+        )
         && (n != "agent_macro" || requires_input);
     if needs_session {
         let grants = s.agent.lock().map_err(|_| "Session busy")?;
@@ -168,6 +191,20 @@ async fn execute(s: Arc<Shared>, n: &str, a: Value) -> R<Value> {
         mode,
         epoch: s.desktop_epoch.load(Ordering::Acquire),
     };
+    if matches!(n, "agent_note" | "agent_overlay_clear") {
+        let _profile = s
+            .desktop_profile
+            .lock()
+            .map_err(|_| "Desktop profile unavailable")?;
+        access.check()?;
+        if n == "agent_overlay_clear" {
+            crate::activity_hud::clear();
+            return Ok(json!({"cleared":true}));
+        }
+        let seconds = num(&a, "ttl_seconds", 10, 60)?;
+        crate::activity_hud::note(string(&a, "text")?, seconds)?;
+        return Ok(json!({"displayed":true,"ttl_seconds":seconds,"auto_clear":true}));
+    }
     let _busy = if matches!(
         n,
         "agent_interrupt" | "agent_watch" | "agent_visual_wait" | "process_monitor"
@@ -194,6 +231,13 @@ async fn execute(s: Arc<Shared>, n: &str, a: Value) -> R<Value> {
                 "agent_open_folder" => desktop::folder(&x, &a),
                 "process_monitor" => desktop::monitor(&a),
                 name if name.starts_with("audio_") => audio::run(&x, name, &a),
+                "workspace_copy"
+                | "workspace_delete"
+                | "workspace_compare"
+                | "workspace_replace_all"
+                | "workspace_sync"
+                | "workspace_metadata"
+                | "workspace_find_duplicates" => bulk::run(&x, &name, &a),
                 name => files::run(&x, name, &a),
             }
         })

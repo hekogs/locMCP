@@ -93,7 +93,7 @@ fn main() {
     assert_eq!(a["desktop_type"], "explorer_virtual");
     assert_eq!(a["hud_ready"], true);
     println!(
-        "HUD layered-window rendering and worker heartbeat confirmed; hud_visible={}",
+        "Explorer reservation confirmed; hud_visible={}",
         a["hud_visible"]
     );
     let aid = &a["lease_id"];

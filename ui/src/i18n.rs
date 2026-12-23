@@ -52,6 +52,8 @@ impl Language {
             "On" => "Вкл.",
             "Off" => "Выкл.",
             "Browser" => "Браузер",
+            "Activity HUD" => "Панель активности",
+            "HUD preference saved." => "Настройка панели сохранена.",
             "Browser access" => "Доступ к браузеру",
             "Choose browser" => "Выбрать браузер",
             "Browser executable" => "Исполняемый файл браузера",

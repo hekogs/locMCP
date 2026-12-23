@@ -81,6 +81,17 @@ pub(super) async fn search(s: Arc<Shared>, req: Value, id: Value) -> Response {
     };
     rpc_reply(id, response)
 }
+fn is_discovery(name: &str) -> bool {
+    #[cfg(windows)]
+    {
+        discovery::common(name)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = name;
+        false
+    }
+}
 pub(super) fn general(s: Arc<Shared>, req: Value, id: Value) -> Response {
     let method = req["method"].as_str().unwrap_or("");
     let mode = match s.mode.lock() {
@@ -138,7 +149,7 @@ pub(super) fn general(s: Arc<Shared>, req: Value, id: Value) -> Response {
                         }
                     })
                     .map(|v| v.to_string()),
-                "policy_status" => {
+                name if name == "policy_status" || is_discovery(name) => {
                     #[cfg(windows)]
                     let (granted, screenshots, foreground_input, clipboard) = s
                         .agent
@@ -208,6 +219,18 @@ pub(super) fn general(s: Arc<Shared>, req: Value, id: Value) -> Response {
                         json!("task_manage"),
                         json!("artifact_manage"),
                     ]);
+                    #[cfg(windows)]
+                    if name != "policy_status" {
+                        return value_reply(
+                            id,
+                            discovery::lookup(name, args, &available, req["_profile"].as_str()),
+                        );
+                    }
+                    #[cfg(windows)]
+                    if let Some(scope) = req["_profile"].as_str() {
+                        available
+                            .retain(|v| discovery::in_group(v.as_str().unwrap_or_default(), scope));
+                    }
                     #[cfg(windows)]
                     let permissions = crate::system_status::permissions();
                     #[cfg(windows)]

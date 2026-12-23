@@ -1,6 +1,6 @@
 # locMCP command reference
 
-`tools/list` lists all 105 Windows MCP tools and their exact argument schemas. Check `policy_status.available_tools` for what the current connection can use, then call the tool through `tools/call`. Some calls also require an authorized window, browser, or other resource session.
+On `/mcp`, `tools/list` lists all 118 Windows MCP tools and their exact argument schemas. Check `policy_status.available_tools` for what the current connection can use, then call the tool through `tools/call`. Some calls also require an authorized window, browser, or other resource session.
 
 ## Command catalog
 
@@ -197,3 +197,58 @@ Pass the client-visible list of names as `client_tools` to `policy_status` to co
 - For session volume, include the playback endpoint ID and the session identifier. Output routing depends on a uniquely identifiable application and output in the Windows mixer. English and Russian labels are supported.
 - Playback capture requires local confirmation. Microphone level measurement also requires local confirmation and does not record audio.
 
+
+## Windows guidance in 0.1.8
+
+| Tool | Arguments | Purpose |
+| --- | --- | --- |
+| agent_note | text, optional ttl_seconds | Show one plain-text hint (1–120 characters) on the active desktop. The default is 10 seconds, with a range of 2–60. A new hint replaces the old one. |
+| agent_overlay_clear | none | Remove the current hint immediately. Safe when no hint is visible. |
+
+Both tools require Full or Unlock. Clear the hint when its step ends, even on failure. Avoid private information. The hint expires locally even if the client disconnects. The Activity HUD toggle controls only operation labels.
+
+Physical mouse motion suspends shared-pointer actions for 1.2 seconds after the most recent movement. On USER_MOUSE_ACTIVE, let the user finish and observe again. Never replay a partial drag automatically. Background actions can continue. This protection is independent of the optional agent_interrupt guard, which can also react to keyboard and synthetic input.
+
+### Activity captions
+
+Any top-level Windows tool call can include the following optional arguments. The server removes them before dispatch. A hint uses its own lifetime. `agent_note` and `agent_overlay_clear` do not start an activity panel.
+
+```json
+{
+  "name": "workspace_metadata",
+  "arguments": {
+    "path": "Cargo.toml",
+    "activity_label": "Checking project settings",
+    "activity_progress": { "current": 3, "total": 5, "label": "Build preparation" }
+  }
+}
+```
+
+Use a short, public description in the user's language, up to 96 characters. Never include credentials, private paths, commands or file contents. The server falls back to local captions for invalid labels. Supply progress only for known steps, with 1 ≤ current ≤ total ≤ 1,000,000 and an optional public phase of up to 48 characters. Progress comes from the caller. A background terminal process can outlive its launch call. Send the current step with subsequent calls.
+
+### Tool discovery
+
+| Tool | Arguments | Result |
+| --- | --- | --- |
+| tool_catalog | optional category | Grouped server inventory. `listed` reflects the endpoint and `allowed` reflects current grants. |
+| tool_search | query, optional category | Search names, descriptions, argument names and common Russian terms. |
+| tool_inspect | name | Exact schema, annotations, status and argument template. Replace placeholders before calling. |
+| connector_diagnostics | optional client_tools, catalog_sha256 | Compare the reported names with this endpoint. The optional fingerprint covers the full catalog. No client list means no comparison. |
+
+Use `/mcp` for the full catalog. Smaller endpoints use `/mcp/files`, `/mcp/terminal`, `/mcp/browser`, `/mcp/desktop`, `/mcp/vision`, `/mcp/audio` and `/mcp/project`. Each includes discovery and `policy_status`. Keep the same authentication and ensure the tunnel forwards the path. Re-import the client schema after changing the server or endpoint. A lookup cannot register tools in the client or grant permission. Each endpoint rejects calls outside its advertised set.
+
+### Workspace operations in 0.1.8
+
+These seven tools use relative workspace paths even in Unlock. Existing path, link and sensitive-file checks apply. Use `.` for the root in directory comparisons or duplicate searches.
+
+| Tool | Arguments | Behavior |
+| --- | --- | --- |
+| workspace_metadata | path | Timestamps, size, read-only flag, encoding estimate and newline counts for recognized text up to 64 MiB. |
+| workspace_compare | left, right | Compare directories by relative path and SHA-256. Missing items have a null side. |
+| workspace_find_duplicates | path | Group identical files by size and SHA-256. No deletion. |
+| workspace_copy | source, destination | Copy a file or directory to a new path with an existing parent. Never overwrite. |
+| workspace_replace_all | files, find, replace, optional apply | Preview literal case-sensitive UTF-8 replacements. Each file has a path. Text limit 1 MiB per file and 8 MiB across original and edited content. |
+| workspace_sync | files, optional apply | Each item has a source and destination. Create or update selected files only. No deletion. |
+| workspace_delete | path, observation_id, confirm | Use a fresh workspace_observe ID and confirm=true for a single regular file on a fixed local drive. The user must also confirm locally within 60 seconds. |
+
+The last four tools require Write, Full or Unlock. Preview replacements or sync with up to 20 files. Review the response and resubmit its `apply_args` to the same tool. It includes single-use observations for existing targets and source hashes for sync. Refresh the preview after any conflict. Tree operations accept at most 500 entries below each root. Tree and sync requests read up to 64 MiB in total. Copy and sync can stop after partial progress. Inspect affected paths before retrying.

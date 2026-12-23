@@ -21,10 +21,11 @@ fn request_with_headers(
     extra: &str,
 ) -> (String, Value) {
     let body = json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}).to_string();
-    let address = server
+    let (address, profile) = server
         .url
         .trim_start_matches("http://")
-        .trim_end_matches("/mcp");
+        .split_once("/mcp")
+        .unwrap();
     let mut socket = std::net::TcpStream::connect(address).unwrap();
     socket
         .set_read_timeout(Some(std::time::Duration::from_secs(5)))
@@ -33,7 +34,7 @@ fn request_with_headers(
         .map(|t| format!("Authorization: Bearer {t}\r\n"))
         .unwrap_or_default();
     let host = host_override.unwrap_or(address);
-    write!(socket,"POST /mcp HTTP/1.1\r\nHost: {host}\r\n{auth}{extra}Content-Type: application/json\r\nAccept: application/json, text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",body.len(),body).unwrap();
+    write!(socket,"POST /mcp{profile} HTTP/1.1\r\nHost: {host}\r\n{auth}{extra}Content-Type: application/json\r\nAccept: application/json, text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",body.len(),body).unwrap();
     let mut response = String::new();
     socket.read_to_string(&mut response).unwrap();
     let (headers, body) = response.split_once("\r\n\r\n").unwrap();

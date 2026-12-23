@@ -32,18 +32,12 @@ pub(crate) fn send_keys(keys: &[u16], ticket: &Ticket, hwnd: HWND) -> Result<()>
         .map(|v| event(v, false))
         .chain(keys.iter().rev().map(|v| event(v, true)))
         .collect();
-    let size = size_of::<INPUT>() as i32;
     idle(false)?;
     unsafe {
         if !ticket.active() || GetForegroundWindow() != hwnd {
             return Err("Shortcut permission or focus changed".into());
         }
-        let n = SendInput(input.len() as u32, input.as_ptr(), size) as usize;
-        if n != input.len() {
-            let held = n.min(input.len() - n);
-            if held > 0 {
-                SendInput(held as u32, input[input.len() - held..].as_ptr(), size);
-            }
+        if inject(&input) != input.len() {
             return Err("Incomplete shortcut. Verify the target before retrying.".into());
         }
     }
@@ -70,19 +64,14 @@ fn mouse(flags: u32, data: i32) -> INPUT {
     }
 }
 fn deliver(input: &[INPUT]) -> usize {
-    unsafe {
-        SendInput(
-            input.len() as u32,
-            input.as_ptr(),
-            size_of::<INPUT>() as i32,
-        ) as usize
-    }
+    inject(input)
 }
 fn at(p: POINT) -> bool {
     let mut current = POINT::default();
     unsafe { GetCursorPos(&mut current) != 0 && current.x == p.x && current.y == p.y }
 }
 fn position(p: POINT) -> Result<()> {
+    mouse_ready()?;
     if unsafe { SetCursorPos(p.x, p.y) } == 0 || !at(p) {
         return Err("Cursor position changed".into());
     }
@@ -128,6 +117,7 @@ fn drag(
     const STEPS: i64 = 24;
     for i in 1..=STEPS {
         std::thread::sleep(std::time::Duration::from_millis(12));
+        mouse_ready()?;
         idle(true)?;
         if !active()
             || !at(prev)
@@ -145,6 +135,7 @@ fn drag(
         cursor.show(p.x, p.y, Motion::Drag);
         prev = p;
     }
+    mouse_ready()?;
     if hit(to)? != dest || !at(to) || !active() || deliver(&[mouse(MOUSEEVENTF_LEFTUP, 0)]) != 1 {
         return Err("Drop unconfirmed. Check both windows.".into());
     }
@@ -224,6 +215,7 @@ pub(crate) fn pointer(args: &Value, cursor: &Control, active: impl Fn() -> bool)
     }
     let _invalid = crate::agent_bridge::InvalidateOnDrop(true);
     position(start)?;
+    mouse_ready()?;
     idle(false)?;
     if !active() || hit(start)? != source || hit(end)? != dest || !at(start) {
         return Err("Desktop target or permission changed".into());
@@ -233,9 +225,6 @@ pub(crate) fn pointer(args: &Value, cursor: &Control, active: impl Fn() -> bool)
     } else if !input.is_empty() {
         let sent = deliver(&input);
         if sent != input.len() {
-            if sent % 2 == 1 {
-                deliver(&[up]);
-            }
             return Err("Incomplete mouse input. Inspect before retrying.".into());
         }
     }

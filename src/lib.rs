@@ -1,4 +1,6 @@
 #[cfg(windows)]
+pub mod activity_hud;
+#[cfg(windows)]
 pub mod agent;
 #[cfg(windows)]
 pub mod agent_bridge;
@@ -12,6 +14,8 @@ mod agent_wait;
 mod desktop_extras;
 #[cfg(windows)]
 mod input_pause;
+#[cfg(windows)]
+mod physical_input;
 #[cfg(windows)]
 pub use desktop_extras::DesktopPermission;
 #[cfg(windows)]

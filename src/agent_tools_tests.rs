@@ -2,7 +2,7 @@ use super::*;
 #[test]
 fn windows_catalog_and_permission_matrix() {
     use sha2::{Digest, Sha256};
-    assert_eq!(catalog().len(), 105);
+    assert_eq!(catalog().len(), 118);
     let catalog_hash = server_capabilities()["catalog_sha256"].as_str().unwrap();
     let mut matrix = Vec::new();
     for mode in [Mode::Read, Mode::Write, Mode::Full, Mode::Unlock] {
@@ -17,15 +17,41 @@ fn windows_catalog_and_permission_matrix() {
                 browser: b(5),
                 desktop: b(6),
             };
-            matrix.push(grants.available(mode));
+            let allowed = grants.available(mode);
+            for op in [
+                "workspace_copy",
+                "workspace_replace_all",
+                "workspace_sync",
+                "workspace_delete",
+            ] {
+                assert_eq!(allowed.contains(&json!(op)), mode.can_write());
+            }
+            for op in [
+                "workspace_metadata",
+                "workspace_compare",
+                "workspace_find_duplicates",
+                "tool_search",
+                "tool_catalog",
+                "tool_inspect",
+                "connector_diagnostics",
+            ] {
+                assert!(allowed.contains(&json!(op)));
+            }
+            for op in ["agent_note", "agent_overlay_clear"] {
+                assert_eq!(
+                    allowed.contains(&json!(op)),
+                    matches!(mode, Mode::Full | Mode::Unlock)
+                );
+            }
+            matrix.push(allowed);
         }
     }
     let digest = Sha256::digest(serde_json::to_vec(&matrix).unwrap());
     assert_eq!(
         (catalog_hash, format!("{digest:x}").as_str()),
         (
-            "e9a9542faeeb104e82707d57b72e4dbfacc4044281746fd35f2cb9ccfc8a7173",
-            "6f75fabde83907bb3f89870c28092c18bbff6ca88909f17f7bc016ca9b9450f7"
+            "1869b049fb64f6ea75531679d3576f7d32198b7419555e9b1e43616bb1358a40",
+            "766638295f99b5f4f1e2eeb688a4070f5f1e326ffadedf6f830d824343985fe6"
         )
     );
 }
@@ -58,7 +84,7 @@ fn every_advertised_tool_reaches_a_handler() {
     let (root, server) = fixture(Mode::Read);
     let list = request(&server, Some(server.token()), "tools/list", json!({})).1;
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 105);
+    assert_eq!(tools.len(), 118);
     for tool in tools {
         let name = tool["name"].as_str().unwrap();
         let result = call(&server, name, json!({}));
@@ -983,4 +1009,194 @@ fn extension_watch_and_macro() {
     }
     drop(s);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn complete_catalog_and_scoped_endpoints() {
+    let (root, mut s) = fixture(Mode::Read);
+    let url = s.url.clone();
+    let names = |s: &LocalServer| {
+        let list = request(s, Some(s.token()), "tools/list", json!({})).1;
+        list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| {
+                let props = &t["inputSchema"]["properties"];
+                assert_eq!(props["activity_label"]["maxLength"], 96);
+                assert_eq!(
+                    props["activity_progress"]["required"],
+                    json!(["current", "total"])
+                );
+                t["name"].as_str().unwrap().to_owned()
+            })
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let all = names(&s);
+    assert_eq!(all.len(), 118);
+    let diag = ok(
+        &s,
+        "connector_diagnostics",
+        json!({"client_tools":all,"catalog_sha256":server_capabilities()["catalog_sha256"]}),
+    );
+    assert_eq!(diag["comparison"]["missing"], json!([]));
+    assert_eq!(diag["full_catalog_matches"], true);
+    assert!(ok(&s, "connector_diagnostics", json!({}))["comparison"].is_null());
+    let found = ok(
+        &s,
+        "tool_search",
+        json!({"query":"подсказка","category":"vision"}),
+    );
+    assert!(
+        found["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["name"] == "agent_note" && v["allowed"] == false)
+    );
+    let schema = ok(
+        &s,
+        "tool_inspect",
+        json!({"name":"agent_note","activity_label":"Checking","activity_progress":{"current":3,"total":5}}),
+    );
+    assert_eq!(schema["example_arguments"]["text"], "Example");
+    assert_eq!(schema["tool"]["name"], "agent_note");
+    assert_eq!(ok(&s, "tool_catalog", json!({}))["total"], 118);
+    for n in [
+        "workspace_copy",
+        "workspace_delete",
+        "workspace_sync",
+        "workspace_replace_all",
+    ] {
+        let result = call(&s, n, json!({}));
+        assert_eq!(result["isError"], true);
+        assert!(
+            result["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("access mode")
+        );
+    }
+    let mut union = std::collections::BTreeSet::new();
+    for group in discovery::GROUPS {
+        s.url = format!("{url}/{group}");
+        let set = names(&s);
+        println!("{group}: {}", set.len());
+        assert!(set.len() <= 56 && set.contains("connector_diagnostics"));
+        let d = ok(
+            &s,
+            "connector_diagnostics",
+            json!({"client_tools":["policy_status"]}),
+        );
+        assert_eq!(d["expected_count"], set.len());
+        assert_eq!(
+            d["comparison"]["missing"].as_array().unwrap().len(),
+            set.len() - 1
+        );
+        union.extend(set);
+    }
+    assert_eq!(all, union);
+    s.url = format!("{url}/audio");
+    assert_eq!(call(&s, "workspace_list", json!({}))["isError"], true);
+    assert!(request(&s, None, "tools/list", json!({})).0.contains("401"));
+    s.url = url;
+    drop(s);
+    std::fs::remove_dir_all(root).unwrap();
+}
+#[test]
+fn bulk_workspace_roundtrip_and_conflicts() {
+    use std::fs;
+    let (root, s) = fixture(Mode::Write);
+    fs::create_dir_all(root.join("a/nested")).unwrap();
+    fs::write(root.join("a/item.txt"), "x x\r\n").unwrap();
+    fs::write(root.join("a/nested/b.bin"), [0, 1, 2]).unwrap();
+    let copy = json!({"source":"a","destination":"b"});
+    ok(&s, "workspace_copy", copy.clone());
+    assert_eq!(call(&s, "workspace_copy", copy)["isError"], true);
+    assert_eq!(
+        ok(&s, "workspace_compare", json!({"left":"a","right":"b"}))["differences"],
+        json!([])
+    );
+    assert_eq!(
+        ok(&s, "workspace_find_duplicates", json!({"path":"."}))["groups"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        ok(&s, "workspace_metadata", json!({"path":"a/item.txt"}))["line_endings"]["crlf"],
+        1
+    );
+    let mut change =
+        json!({"files":[{"path":"a/item.txt"},{"path":"b/item.txt"}],"find":"x","replace":"y"});
+    let preview = ok(&s, "workspace_replace_all", change.clone());
+    assert_eq!(preview["files"][0]["matches"], 2);
+    assert_eq!(
+        fs::read_to_string(root.join("a/item.txt")).unwrap(),
+        "x x\r\n"
+    );
+    for i in 0..2 {
+        change["files"][i]["observation_id"] = preview["files"][i]["observation_id"].clone();
+    }
+    change["apply"] = json!(true);
+    ok(&s, "workspace_replace_all", change.clone());
+    assert_eq!(preview["apply_args"], change);
+    assert_eq!(
+        fs::read_to_string(root.join("b/item.txt")).unwrap(),
+        "y y\r\n"
+    );
+    fs::write(root.join("a/item.txt"), "x").unwrap();
+    assert_eq!(call(&s, "workspace_replace_all", change)["isError"], true);
+    fs::write(root.join("a/nested/b.bin"), [5, 0, 4]).unwrap();
+    let mut sync = json!({"files":[{"source":"a/nested/b.bin","destination":"b/nested/b.bin"},{"source":"a/item.txt","destination":"other.txt"}]});
+    let preview = ok(&s, "workspace_sync", sync.clone());
+    assert!(!root.join("other.txt").exists());
+    assert_eq!(preview["files"][0]["action"], "update");
+    sync["apply"] = json!(true);
+    for i in 0..2 {
+        sync["files"][i]["source_sha256"] = preview["files"][i]["source_sha256"].clone();
+    }
+    sync["files"][0]["observation_id"] = preview["files"][0]["observation_id"].clone();
+    assert_eq!(sync, preview["apply_args"]);
+    ok(&s, "workspace_sync", sync);
+    let retry = ok(
+        &s,
+        "workspace_sync",
+        json!({"files":[{"source":"a/item.txt","destination":"b/item.txt"}]}),
+    );
+    fs::write(root.join("b/item.txt"), "manual").unwrap();
+    assert_eq!(
+        call(&s, "workspace_sync", retry["apply_args"].clone())["isError"],
+        true
+    );
+    assert_eq!(fs::read(root.join("b/item.txt")).unwrap(), b"manual");
+    assert_eq!(
+        fs::read(root.join("b/nested/b.bin")).unwrap(),
+        vec![5, 0, 4]
+    );
+    assert_eq!(fs::read(root.join("other.txt")).unwrap(), b"x");
+    let obs = ok(&s, "workspace_observe", json!({"path":"other.txt"}));
+    assert_eq!(
+        call(
+            &s,
+            "workspace_delete",
+            json!({"path":"other.txt","confirm":true,"observation_id":obs["observation_id"]})
+        )["isError"],
+        true
+    );
+    assert!(root.join("other.txt").exists());
+    for (n, a) in [
+        (
+            "workspace_copy",
+            json!({"source":"a","destination":"../escape"}),
+        ),
+        ("workspace_find_duplicates", json!({"path":".."})),
+        ("workspace_delete", json!({"path":"other.txt"})),
+        ("workspace_metadata", json!({"path":"../outside"})),
+    ] {
+        assert_eq!(call(&s, n, a)["isError"], true);
+    }
+    drop(s);
+    fs::remove_dir_all(root).unwrap();
 }

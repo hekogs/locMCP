@@ -35,6 +35,12 @@ pub(super) async fn rpc(State(s): State<Arc<Shared>>, request: Request) -> Respo
     let Ok(_permit) = s.requests.try_acquire() else {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
+    #[cfg(windows)]
+    let group = request
+        .uri()
+        .path()
+        .strip_prefix("/mcp/")
+        .map(str::to_owned);
     let Json(req) = match tokio::time::timeout(
         std::time::Duration::from_secs(5),
         Json::<Value>::from_request(request, &s),
@@ -59,7 +65,42 @@ pub(super) async fn rpc(State(s): State<Arc<Shared>>, request: Request) -> Respo
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
     #[cfg(windows)]
-    let response = dispatch_recorded(s.clone(), req, operation).await;
+    let _indicator =
+        (req["method"] == "tools/call" && req.get("id").is_some() && req["jsonrpc"] == "2.0")
+            .then(|| crate::activity_hud::begin(operation, &req["params"]["arguments"]));
+    #[cfg(windows)]
+    let response = {
+        let mut req = req;
+        if req["method"] == "tools/call"
+            && let Some(args) = req["params"]["arguments"].as_object_mut()
+        {
+            args.remove("activity_label");
+            args.remove("activity_progress");
+        }
+        if let Some(scope) = group.as_deref()
+            && req.get("id").is_some()
+            && req["jsonrpc"] == "2.0"
+        {
+            if !discovery::GROUPS.contains(&scope) {
+                StatusCode::NOT_FOUND.into_response()
+            } else if req["method"] == "tools/list" {
+                rpc_reply(req["id"].clone(), json!({"tools":discovery::subset(scope)}))
+            } else if req["method"] == "tools/call" && !discovery::in_group(operation, scope) {
+                value_reply(
+                    req["id"].clone(),
+                    Err("Tool outside this catalog. Use /mcp or its category endpoint.".into()),
+                )
+            } else {
+                req["_profile"] = json!(scope);
+                dispatch_recorded(s.clone(), req, operation).await
+            }
+        } else {
+            if let Some(obj) = req.as_object_mut() {
+                obj.remove("_profile");
+            }
+            dispatch_recorded(s.clone(), req, operation).await
+        }
+    };
     #[cfg(not(windows))]
     let response = dispatch(s.clone(), req).await;
     let success = response.status().is_success()
@@ -183,6 +224,9 @@ async fn dispatch(s: Arc<Shared>, req: Value) -> Response {
         use crate::DesktopPermission::*;
         let name = req["params"]["name"].as_str().unwrap_or_default();
         let args = &req["params"]["arguments"];
+        if discovery::common(name) {
+            return workspace::general(s, req, id);
+        }
         if extra::registered(name) {
             return extra::handle(s.clone(), name, args.clone(), id).await;
         }

@@ -152,6 +152,8 @@ struct Console {
     connection_focus: FocusHandle,
     connection_press: connection_indicator::Press,
     picker_pending: bool,
+    hud_motion: toggle_switch::Motion,
+    hud_focus: FocusHandle,
     browser_motion: toggle_switch::Motion,
     browser_toggle_focus: FocusHandle,
     stopping: bool,
@@ -171,6 +173,10 @@ impl Console {
                 (Settings::default(), e)
             }
         };
+        locmcp_core::activity_hud::configure(
+            settings.activity_hud,
+            settings.language == Language::Russian,
+        );
         if locmcp_core::audit::initialize().is_err() {
             message = "Security audit unavailable. Check write access to the Logs folder.".into();
         }
@@ -320,6 +326,8 @@ impl Console {
             connection_focus: cx.focus_handle(),
             connection_press: Default::default(),
             picker_pending: false,
+            hud_motion: Default::default(),
+            hud_focus: cx.focus_handle(),
             browser_motion: Default::default(),
             browser_toggle_focus: cx.focus_handle(),
             stopping: false,
@@ -1527,6 +1535,10 @@ impl Render for Console {
                                 MouseButton::Left,
                                 cx.listener(move |this, _, _, cx| {
                                     this.settings.language = language;
+                                    locmcp_core::activity_hud::configure(
+                                        this.settings.activity_hud,
+                                        language == Language::Russian,
+                                    );
                                     this.persist("Language saved.");
                                     cx.notify();
                                 }),
@@ -1550,7 +1562,7 @@ impl Render for Console {
                             .child(section_title(p, l.text("Appearance")))
                             .child(themes),
                     )
-                    .child(panel(p).child(self.desktop_bindings_panel(p, cx)))
+                    .child(panel(p).child(self.desktop_bindings_panel(p, window, cx)))
                     .child(self.browser_panel(p, window, cx))
                     .child(
                         panel(p)

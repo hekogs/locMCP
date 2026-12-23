@@ -109,17 +109,7 @@ pub(crate) fn open(surface: &str, active: impl Fn() -> bool) -> Result<Value, St
             return Err("Desktop permission revoked".into());
         }
         let _invalid = crate::agent_bridge::InvalidateOnDrop(true);
-        let size = std::mem::size_of::<INPUT>() as i32;
-        let n = SendInput(input.len() as u32, input.as_ptr(), size) as usize;
-        if n != input.len() {
-            if n > 0 {
-                let remain = if n == 2 {
-                    &input[2..]
-                } else {
-                    &input[input.len() - 1..]
-                };
-                SendInput(remain.len() as u32, remain.as_ptr(), size);
-            }
+        if crate::physical_input::send(&input) != input.len() {
             return Err("System shortcut incomplete. Inspect the desktop before retrying.".into());
         }
     }

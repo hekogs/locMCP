@@ -19,6 +19,8 @@ use tokio::sync::oneshot;
 
 mod artifacts;
 mod catalog;
+#[cfg(windows)]
+mod discovery;
 mod router;
 use artifacts::*;
 #[cfg(windows)]
@@ -280,11 +282,16 @@ impl LocalServer {
                         }
                     })
                 };
-                let router = Router::new()
-                    .route(
-                        "/mcp",
-                        post(rpc).get(|| async { StatusCode::METHOD_NOT_ALLOWED }),
-                    )
+                let router = Router::new().route(
+                    "/mcp",
+                    post(rpc).get(|| async { StatusCode::METHOD_NOT_ALLOWED }),
+                );
+                #[cfg(windows)]
+                let router = router.route(
+                    "/mcp/{group}",
+                    post(rpc).get(|| async { StatusCode::METHOD_NOT_ALLOWED }),
+                );
+                let router = router
                     .route("/health", get(|| async { "locMCP local" }))
                     .route("/artifact/{id}", get(download_artifact))
                     .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
@@ -384,6 +391,9 @@ impl LocalServer {
             return Err("Window already approved".into());
         }
         let id = uuid::Uuid::new_v4().simple().to_string();
+        if foreground_input {
+            let _ = crate::physical_input::start();
+        }
         grants.insert(id.clone(), grant);
         Ok(id)
     }
@@ -403,6 +413,8 @@ impl LocalServer {
         if let Ok(mut a) = self.shared.agent.lock()
             && let Some(mut grant) = a.remove(id)
         {
+            crate::physical_input::cancel();
+            crate::activity_hud::clear();
             self.shared.retire(grant.retire());
         }
     }
@@ -439,12 +451,15 @@ impl LocalServer {
             .unwrap_or_else(|e| e.into_inner());
         self.shared.mode_desktop.store(false, Ordering::Release);
         self.shared.desktop_epoch.fetch_add(1, Ordering::AcqRel);
+        crate::activity_hud::reset();
+        crate::physical_input::stop();
         self.shared.extras.reset();
         self.set_profile_clipboard(false);
         self.shared.cursor.set_profile(false);
     }
     #[cfg(windows)]
     pub fn enable_mode_desktop(&self) -> Result<(), String> {
+        let _ = crate::physical_input::start();
         let epoch = self.shared.desktop_epoch.load(Ordering::Acquire);
         let current = *self.shared.mode.lock().map_err(|_| "Mode unavailable")?;
         if !current.can_control() || !self.shared.active.load(Ordering::Acquire) {
