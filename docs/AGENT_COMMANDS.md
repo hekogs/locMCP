@@ -1,6 +1,6 @@
 # locMCP command reference
 
-On `/mcp`, `tools/list` lists all 118 Windows MCP tools and their exact argument schemas. Check `policy_status.available_tools` for what the current connection can use, then call the tool through `tools/call`. Some calls also require an authorized window, browser, or other resource session.
+On `/mcp`, `tools/list` lists all 128 Windows MCP tools and their exact argument schemas. Check `policy_status.available_tools` for what the current connection can use, then call the tool through `tools/call`. Some calls also require an authorized window, browser, or other resource session.
 
 ## Command catalog
 
@@ -197,6 +197,66 @@ Pass the client-visible list of names as `client_tools` to `policy_status` to co
 - For session volume, include the playback endpoint ID and the session identifier. Output routing depends on a uniquely identifiable application and output in the Windows mixer. English and Russian labels are supported.
 - Playback capture requires local confirmation. Microphone level measurement also requires local confirmation and does not record audio.
 
+
+## Timed foreground input in 0.1.9
+
+These tools are available on `/mcp` and `/mcp/desktop`. They require Unlock, desktop control and an active `agent_open` session with foreground input. Verify the window with `agent_window_info` first. The commands use the shared Windows keyboard and mouse. They never bring a window to the front automatically.
+
+| Tool | Arguments in addition to session_id | Behavior |
+| --- | --- | --- |
+| `agent_key_hold` | `key`, `duration_ms` | Press one physical key, hold it for 1–5000 ms, then release it. |
+| `agent_mouse_relative` | `dx` and/or `dy`, optional `duration_ms` | Move by signed relative counts, each axis from −4096 to 4096. Positive values move right or down. At least one axis must be nonzero. Default duration is 16 ms. |
+| `agent_input_sequence` | `steps` | Schedule 1–64 steps for up to 10 seconds total. Each step takes 1–5000 ms and may hold up to four keys while moving the mouse. |
+
+Use A–Z and 0–9 for physical US keyboard positions, or `Space`, `Shift`, `Left`, `Right`, `Up`, `Down`. Each step lists all keys to hold. A key present in two consecutive steps stays down. Omitted keys are released at the boundary. A step with only a duration waits with no keys held.
+
+For example, these arguments for `agent_input_sequence` hold W for 800 ms and turn right during the final 300 ms.
+
+```json
+{
+  "session_id": "<approved window session ID>",
+  "steps": [
+    { "keys": ["W"], "duration_ms": 500 },
+    { "keys": ["W"], "dx": 90, "duration_ms": 300 }
+  ]
+}
+```
+
+The server validates the complete plan before sending events. It checks the target and input state at short intervals. Focus loss, user mouse movement, another active key, revocation or cancellation interrupts the sequence. locMCP attempts to release its own keys on every exit. Use a fresh observation after an interruption. Never blindly replay a partial sequence.
+
+The response includes `steps`, `duration_ms`, `elapsed_ms`, `events_sent` and `released`. Timings are approximate. Windows and application settings determine actual movement. Successful injection alone does not confirm an in-app effect.
+
+### Mouse controls and observation
+
+Use the same approved `session_id` for each call. The following input tools require Unlock.
+
+| Tool | Additional arguments and behavior |
+| --- | --- |
+| `agent_mouse_hold` | Hold `button` (left, right or middle) for `duration_ms`. |
+| `agent_mouse_drag_relative` | Hold `button` while moving by `dx`, `dy` over `duration_ms`. Requires drag permission. |
+| `agent_mouse_path` | Supply 1–64 relative `points`, each with dx, dy and duration_ms. |
+| `agent_input_state` | Inspect movement keys, mouse buttons and sequence activity. |
+| `agent_input_cancel` | Request cancellation from a concurrent call on the same session. |
+| `agent_input_test` | Check readiness without input. With explicit `probe: true`, send a small rightward movement and compare window frames. Animation can cause false positives. |
+
+For `agent_input_sequence`, specify the full set of held buttons at each step. A wheel delta of 120 is one positive notch. A screenshot is taken at the step boundary before new presses. Up to eight step screenshots can be requested.
+
+```json
+{
+  "session_id": "<approved window session ID>",
+  "steps": [
+    {"keys":["W"],"buttons":["right"],"dx":30,"duration_ms":300,"screenshot":true},
+    {"wheel":-120,"duration_ms":200}
+  ],
+  "stop_when":{"condition":"changed","percent":20},
+  "verify":{"condition":"changed","percent":5},
+  "settle_ms":200
+}
+```
+
+Both optional conditions compare the window with its initial frame. Use changed for at least the given percentage or unchanged for less. The server samples during execution and at step boundaries, then checks verify after release and a settling delay (default 150 ms, maximum 2000). Inspect `stopped_early` and `verified` separately. Visual checks and screenshots require capture permission.
+
+For capture alone, call `agent_frame_sequence` with session_id, count (2–8) and interval_ms (50–5000). The requested span must fit within 10 seconds. The response includes ordered PNGs (12 MiB combined limit) and actual capture timings. Slow captures may increase the interval.
 
 ## Windows guidance in 0.1.8
 

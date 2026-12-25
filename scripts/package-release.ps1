@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$Version = '0.1.8')
+param([string]$Version = '0.1.9')
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid version' }

@@ -39,11 +39,19 @@ After confirmation, locMCP stages the files, stops the connection and starts a t
 
 Run the normal UI tests for local fixtures, including rollback. The optional `update::tests::live_github` test contacts GitHub. For `update::tests::real_package`, set `LOCMCP_TEST_ZIP` to the current portable ZIP path and run the test with `--ignored`.
 
+## Timed input checks for 0.1.9
+
+1. In a disposable foreground test window with Unlock and input approval, hold W for 800 ms. Record a single key-down and key-up. Verify release after the command.
+2. Send relative mouse counts in each direction. Verify the sign and check that no click occurs.
+3. Use the two-step example in AGENT_COMMANDS.md. Verify W remains held across the step boundary, with 90 relative counts on X and zero on Y. Compare requested and elapsed times.
+4. Repeat in the test window and switch focus halfway through, then separately move the physical mouse and revoke access. Verify the plan stops and no keys remain held. Confirm the agent never reactivates the old window.
+5. Repeat with invalid step data, an inactive session and Full mode. Expect rejection before any delivery.
+
 ## Manual Windows checks for 0.1.8
 
 Use a disposable test folder and a dedicated test window. Run interactive checks only with the local operator present.
 
-1. Compare the names returned by `tools/list` with the client list via `policy_status`. Verify 118 unique names on Windows and check the permissions reported for the current mode.
+1. Compare the names returned by `tools/list` with the client list via `policy_status`. Verify 128 unique names on Windows and check the permissions reported for the current mode.
 2. Compare two captures before and after changing a label. Verify zoom, annotations, RGB values and template coordinates at two DPI settings. For each setting capture a template at the matching scale.
 3. Test window layout, focus loss, input pause, dialog cancellation and duplicate labels. Verify macros stop on a failed step. Verify that sessions without screenshot or input permission reject those actions.
 4. Test ZIP extraction into a new directory, patch previews, changed observations and selective restore. Verify that an existing destination is preserved.

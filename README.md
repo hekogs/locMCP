@@ -7,14 +7,14 @@
   <a href="https://github.com/hekogs/locMCP/releases"><img src="https://img.shields.io/github/downloads/hekogs/locMCP/total" alt="Downloads"></a>
   <img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-22B8FF" />
   <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%20x64-2563EB" />
-  <img alt="MCP tools" src="https://img.shields.io/badge/MCP%20tools-118-2DE0D8" />
+  <img alt="MCP tools" src="https://img.shields.io/badge/MCP%20tools-128-2DE0D8" />
 </p>
 
 <p align="center"><b>English</b> · <a href="README.ru.md">Русский</a></p>
 
 # locMCP
 
-locMCP is an open-source MCP gateway for Windows, built with Rust and GPUI. It connects ChatGPT to the local Windows environment, providing 118 MCP tools for working with files, the terminal, the browser, and the desktop.
+locMCP is an open-source MCP gateway for Windows, built with Rust and GPUI. It connects ChatGPT to the local Windows environment, providing 128 MCP tools for working with files, the terminal, the browser, and the desktop.
 
 > [!IMPORTANT]
 > By default, locMCP operates in **read-only** mode. Extended capabilities require explicit user permission, and access rights are managed directly within the application.
@@ -92,7 +92,7 @@ ChatGPT / MCP Client
     ↕ OpenAI Secure MCP Tunnel
 locMCP Core (Rust)
     ├── MCP Server
-    │   ├── Catalog of 118 MCP tools
+    │   ├── Catalog of 128 MCP tools
     │   └── Permission enforcement
     ├── Workspace
     │   └── File operations
@@ -113,7 +113,7 @@ locMCP UI (GPUI)
 
 ## MCP Tools
 
-The current version of locMCP provides **118 MCP tools**, divided into the following categories:
+The current version of locMCP provides **128 MCP tools**, divided into the following categories:
 - Policy & Registries - permission checks and management of tasks, artifacts, and Skills.
 - Workspace — read, search, create, edit, move, copy and recycle files. Compare folders, preview replacements, sync selected files, inspect metadata and find duplicates.
 - Terminal - terminal session management.
@@ -131,6 +131,10 @@ The MCP tool catalog remains unchanged when switching access profiles. Discoveri
 > Operations requiring elevated system privileges are subject to the standard Windows security mechanisms. locMCP does not bypass UAC or system access restrictions.
 
 The complete tool catalog is documented in [AGENT_COMMANDS.md](docs/AGENT_COMMANDS.md).
+
+### Timed keyboard and mouse input
+
+With Unlock and an approved foreground window, ChatGPT can hold a key with `agent_key_hold`, move the mouse by relative amounts with `agent_mouse_relative`, or combine both in `agent_input_sequence`. For example, it can turn a camera while holding W. If the window loses focus or you move the mouse, locMCP stops the sequence and attempts to release the keys it pressed. You can also hold mouse buttons, drag, scroll and stop input on a visual change. With window capture permission, `agent_frame_sequence` returns a timed series of images. After upgrading, refresh the tools in the ChatGPT connection.
 
 ## Desktop Pool
 
@@ -214,7 +218,7 @@ Completed release archives and checksums are saved in the releases/ directory.
 After the release build, a ZIP archive and its corresponding .sha256 checksum file are created in the releases/ directory. The archive also contains a SHA256SUMS.txt file with component checksums.
 
 ```text
-Get-FileHash .\releases\locMCP-0.1.6-windows-x64.zip -Algorithm SHA256
+Get-FileHash .\releases\locMCP-0.1.9-windows-x64.zip -Algorithm SHA256
 ```
 
 > [!IMPORTANT]

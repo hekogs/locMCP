@@ -2639,7 +2639,7 @@ dependencies = [
 
 [[package]]
 name = "locmcp"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "embed-resource",
  "gpui",
@@ -2658,7 +2658,7 @@ dependencies = [
 
 [[package]]
 name = "locmcp-core"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "axum",
  "base64 0.22.1",

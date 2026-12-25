@@ -16,6 +16,7 @@ fn group(n: &str) -> &'static str {
         _ if n.starts_with("audio_") => "audio",
         _ if n.starts_with("browser_") => "browser",
         "agent_ocr"
+        | "agent_frame_sequence"
         | "agent_screenshot"
         | "agent_screenshot_save"
         | "agent_zoom"
@@ -50,6 +51,16 @@ pub(super) fn subset(g: &str) -> Vec<&'static Value> {
 fn aliases(name: &str) -> &'static str {
     match name {
         "agent_note" | "agent_overlay_clear" => "подсказка подсказку заметка поверх экрана",
+        "agent_frame_sequence" => "серия кадров интервал",
+        "agent_mouse_hold" | "agent_mouse_drag_relative" | "agent_mouse_path" => {
+            "мышь кнопка удержание перетаскивание траектория"
+        }
+        "agent_input_state" | "agent_input_cancel" | "agent_input_test" => {
+            "состояние отмена проверка ввода клавиши"
+        }
+        "agent_key_hold" => "удержание клавиши движение персонажа",
+        "agent_mouse_relative" => "мышь поворот камеры обзор",
+        "agent_input_sequence" => "последовательность ввод движение мышь клавиши камера",
         "agent_ocr" => "распознавание текста распознать текст экран",
         "agent_zoom" => "увеличить масштаб",
         "workspace_find_duplicates" => "дубликаты одинаковые файлы",
@@ -70,6 +81,29 @@ fn aliases(name: &str) -> &'static str {
             "project" => "проект задачи",
             _ => "инструменты каталог",
         },
+    }
+}
+fn tool_example(t: &Value) -> Value {
+    let session = "<approved session ID>";
+    match t["name"].as_str() {
+        Some("agent_frame_sequence") => json!({"session_id":session,"count":3,"interval_ms":300}),
+        Some("agent_mouse_hold") => {
+            json!({"session_id":session,"button":"right","duration_ms":400})
+        }
+        Some("agent_mouse_drag_relative") => {
+            json!({"session_id":session,"button":"left","duration_ms":400,"dx":80,"dy":0})
+        }
+        Some("agent_mouse_path") => {
+            json!({"session_id":session,"points":[{"dx":10,"dy":10,"duration_ms":150}]})
+        }
+        Some("agent_key_hold") => json!({"session_id":session,"key":"W","duration_ms":800}),
+        Some("agent_mouse_relative") => {
+            json!({"session_id":session,"dx":90,"dy":0,"duration_ms":300})
+        }
+        Some("agent_input_sequence") => {
+            json!({"session_id":session,"steps":[{"keys":["W"],"duration_ms":500},{"keys":["W"],"dx":90,"duration_ms":300}]})
+        }
+        _ => example(&t["inputSchema"]),
     }
 }
 fn example(schema: &Value) -> Value {
@@ -152,7 +186,7 @@ pub(super) fn lookup(
                 .find(|t| t["name"] == args["name"])
                 .ok_or("Unknown tool")?;
             Ok(
-                json!({"tool":t,"status":summarize(t),"example_arguments":example(&t["inputSchema"]),"note":"Template only. Supply actual paths, observations, permissions and IDs."}),
+                json!({"tool":t,"status":summarize(t),"example_arguments":tool_example(t),"note":"Template only. Supply actual paths, observations, permissions and IDs."}),
             )
         }
         "tool_search" => {

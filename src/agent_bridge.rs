@@ -117,7 +117,9 @@ impl Drop for InvalidateOnDrop {
     }
 }
 
+type TimedFrame = Result<Vec<u8>, String>;
 struct Request {
+    frame: Option<mpsc::Sender<TimedFrame>>,
     pause: Option<Arc<crate::input_pause::Guard>>,
     shortcuts: Option<crate::desktop_extras::Ticket>,
     clipboard_grant: u64,
@@ -247,6 +249,15 @@ impl Grant {
                     };
                     let allowed =
                         !flag.load(Ordering::Acquire) && mode.lock().is_ok_and(|m| m.can_control());
+                    if let Some(frame) = req.frame {
+                        let result = if allowed && screenshots && foreground_input {
+                            session.screenshot_bmp()
+                        } else {
+                            Err("Window capture not permitted".into())
+                        };
+                        let _ = frame.send(result);
+                        continue;
+                    }
                     let result = if allowed {
                         let start = Instant::now();
                         session.shortcuts = req.shortcuts;
@@ -418,6 +429,27 @@ impl Grant {
     }
 }
 impl Client {
+    pub(crate) fn timed_frame(
+        &self,
+        _guard: &DesktopGuard,
+    ) -> Result<mpsc::Receiver<TimedFrame>, String> {
+        if !self.screenshots || !self.foreground_input || !self.active() {
+            return Err("Window capture not approved".into());
+        }
+        let (tx, rx) = mpsc::channel();
+        self.tx
+            .try_send(Request {
+                frame: Some(tx),
+                pause: None,
+                shortcuts: None,
+                clipboard_grant: 0,
+                name: "agent_screenshot".into(),
+                args: Value::Null,
+                reply: mpsc::channel().0,
+            })
+            .map_err(|_| "AGENT_BUSY_OR_CLOSED")?;
+        Ok(rx)
+    }
     pub(crate) fn screenshots(&self) -> bool {
         self.screenshots
     }
@@ -446,6 +478,7 @@ impl Client {
                 clipboard_grant,
                 name,
                 args,
+                frame: None,
                 reply: tx,
             })
             .map_err(|_| "AGENT_BUSY_OR_CLOSED")?;

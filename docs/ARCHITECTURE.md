@@ -1,10 +1,10 @@
-# locMCP 0.1.8 on Windows
+# locMCP 0.1.9 on Windows
 
 The Rust core owns workspaces, endpoints and agent sessions. The GPUI application selects the active endpoint, mode and workspace. The server runs independently of the GPUI application.
 
 ## Discovery and execution
 
-The default Windows `tools/list` response contains 118 entries. Its names, descriptions, schemas, annotations and order remain constant across mode and permission changes. Initialization advertises `listChanged: false`. Each response carries the caller's JSON-RPC id.
+The default Windows `tools/list` response contains 128 entries. Its names, descriptions, schemas, annotations and order remain constant across mode and permission changes. Initialization advertises `listChanged: false`. Each response carries the caller's JSON-RPC id.
 
 - `src/server.rs` owns shared state, startup, local approvals, revocation and shutdown.
 - `src/server/catalog.rs` constructs the process-wide catalog and serialized result lazily. The catalog fingerprint covers the ordered array of tools.
@@ -15,6 +15,8 @@ The default Windows `tools/list` response contains 118 entries. Its names, descr
 - `src/server/discovery.rs` derives seven smaller endpoint catalogs from the same definitions. Endpoint filtering applies to listing and execution. Every call still requires normal authentication and grants. The server can compare an explicit client list but cannot inspect or refresh a remote connector's cache.
 - `src/activity_hud.rs` shows the latest active call and holds its caption for three seconds when all calls finish. Caller-provided captions and step counts are public display data. The router strips them before tool execution.
 - `src/server/router/extra/bulk.rs` handles bounded workspace operations. Replacement and sync previews produce arguments tied to observed versions of existing files.
+
+- `src/server/router/extra/timed.rs` validates bounded foreground input plans. The worker holds the desktop coordinator across steps, uses monotonic deadlines and checks focus, input activity and revocation. `src/physical_input.rs` tracks injected key-down events and handles cleanup.
 
 ## Modes and lifetime
 

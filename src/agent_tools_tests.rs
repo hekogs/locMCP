@@ -2,7 +2,7 @@ use super::*;
 #[test]
 fn windows_catalog_and_permission_matrix() {
     use sha2::{Digest, Sha256};
-    assert_eq!(catalog().len(), 118);
+    assert_eq!(catalog().len(), 128);
     let catalog_hash = server_capabilities()["catalog_sha256"].as_str().unwrap();
     let mut matrix = Vec::new();
     for mode in [Mode::Read, Mode::Write, Mode::Full, Mode::Unlock] {
@@ -43,6 +43,22 @@ fn windows_catalog_and_permission_matrix() {
                     matches!(mode, Mode::Full | Mode::Unlock)
                 );
             }
+            for n in [
+                "agent_key_hold",
+                "agent_mouse_relative",
+                "agent_input_sequence",
+                "agent_mouse_hold",
+                "agent_mouse_drag_relative",
+                "agent_mouse_path",
+                "agent_input_state",
+                "agent_input_cancel",
+                "agent_input_test",
+            ] {
+                assert_eq!(
+                    allowed.contains(&json!(n)),
+                    mode == Mode::Unlock && grants.desktop
+                );
+            }
             matrix.push(allowed);
         }
     }
@@ -50,8 +66,8 @@ fn windows_catalog_and_permission_matrix() {
     assert_eq!(
         (catalog_hash, format!("{digest:x}").as_str()),
         (
-            "1869b049fb64f6ea75531679d3576f7d32198b7419555e9b1e43616bb1358a40",
-            "766638295f99b5f4f1e2eeb688a4070f5f1e326ffadedf6f830d824343985fe6"
+            "ab411e7847ad241e988e91dbaf9c24190eb7316892cce515d1b56dd43fc25d0c",
+            "13903057d9d79f157a1dfdd0fd2fe501bafdd98547898bea717fc078bbf6539c"
         )
     );
 }
@@ -84,7 +100,7 @@ fn every_advertised_tool_reaches_a_handler() {
     let (root, server) = fixture(Mode::Read);
     let list = request(&server, Some(server.token()), "tools/list", json!({})).1;
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 118);
+    assert_eq!(tools.len(), 128);
     for tool in tools {
         let name = tool["name"].as_str().unwrap();
         let result = call(&server, name, json!({}));
@@ -1033,7 +1049,7 @@ fn complete_catalog_and_scoped_endpoints() {
             .collect::<std::collections::BTreeSet<_>>()
     };
     let all = names(&s);
-    assert_eq!(all.len(), 118);
+    assert_eq!(all.len(), 128);
     let diag = ok(
         &s,
         "connector_diagnostics",
@@ -1061,7 +1077,7 @@ fn complete_catalog_and_scoped_endpoints() {
     );
     assert_eq!(schema["example_arguments"]["text"], "Example");
     assert_eq!(schema["tool"]["name"], "agent_note");
-    assert_eq!(ok(&s, "tool_catalog", json!({}))["total"], 118);
+    assert_eq!(ok(&s, "tool_catalog", json!({}))["total"], 128);
     for n in [
         "workspace_copy",
         "workspace_delete",
@@ -1077,6 +1093,34 @@ fn complete_catalog_and_scoped_endpoints() {
                 .contains("access mode")
         );
     }
+    for name in [
+        "agent_key_hold",
+        "agent_mouse_relative",
+        "agent_input_sequence",
+        "agent_mouse_hold",
+        "agent_mouse_drag_relative",
+        "agent_mouse_path",
+        "agent_input_state",
+        "agent_input_cancel",
+        "agent_input_test",
+    ] {
+        let schema = ok(&s, "tool_inspect", json!({"name":name}));
+        assert_eq!(schema["status"]["category"], "desktop");
+        assert_eq!(schema["status"]["allowed"], false);
+        assert_eq!(
+            schema["tool"]["annotations"]["readOnlyHint"],
+            name == "agent_input_state"
+        );
+        assert!(schema["example_arguments"]["session_id"].is_string());
+        assert_eq!(
+            call(&s, name, schema["example_arguments"].clone())["isError"],
+            true
+        );
+    }
+    assert_eq!(
+        ok(&s, "tool_inspect", json!({"name":"agent_frame_sequence"}))["status"]["category"],
+        "vision"
+    );
     let mut union = std::collections::BTreeSet::new();
     for group in discovery::GROUPS {
         s.url = format!("{url}/{group}");

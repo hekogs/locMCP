@@ -167,7 +167,13 @@ fn release(held: &mut Vec<INPUT>) {
     }
 }
 pub(crate) fn send(events: &[INPUT]) -> usize {
+    send_current(events, generation())
+}
+pub(crate) fn send_current(events: &[INPUT], expected: u64) -> usize {
     let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    if generation() != expected {
+        return 0;
+    }
     let n = unsafe {
         SendInput(
             events.len() as u32,
@@ -180,6 +186,9 @@ pub(crate) fn send(events: &[INPUT]) -> usize {
         release(&mut held)
     }
     n
+}
+pub(crate) fn owned_released() -> bool {
+    HELD.lock().is_ok_and(|h| h.is_empty())
 }
 pub(crate) fn release_owned() {
     release(&mut HELD.lock().unwrap_or_else(|e| e.into_inner()));

@@ -9,6 +9,8 @@ mod audio;
 mod bulk;
 mod desktop;
 mod files;
+mod frames;
+mod timed;
 mod vision;
 type Checkpoints = BTreeMap<String, (Mode, BTreeMap<String, String>)>;
 #[derive(Default)]
@@ -17,6 +19,7 @@ pub(in crate::server) struct StateData {
     checkpoints: Mutex<Checkpoints>,
     macros: Mutex<HashMap<String, (u64, Value)>>,
     frames: Mutex<HashMap<String, Vec<u8>>>,
+    active_input: Mutex<Option<(String, Arc<AtomicBool>)>>,
     busy: tokio::sync::Mutex<()>,
 }
 pub(in crate::server) fn tools() -> &'static [Value] {
@@ -36,6 +39,7 @@ pub(in crate::server) fn permitted(
     input: bool,
 ) -> bool {
     match n {
+        n if timed::handles(n) => m == Mode::Unlock && desktop,
         "tool_catalog"
         | "tool_inspect"
         | "tool_search"
@@ -135,14 +139,16 @@ impl Access {
 async fn execute(s: Arc<Shared>, n: &str, a: Value) -> R<Value> {
     let mode = *s.mode.lock().map_err(|_| "Mode unavailable")?;
     let desktop = s.mode_desktop.load(Ordering::Acquire);
-    let requires_input = matches!(
-        n,
-        "agent_window_layout"
-            | "agent_step"
-            | "agent_focus_guard"
-            | "agent_smart_click"
-            | "agent_file_dialog"
-    ) || (n == "agent_macro" && a["operation"] == "run");
+    let requires_input = timed::handles(n)
+        || matches!(
+            n,
+            "agent_window_layout"
+                | "agent_step"
+                | "agent_focus_guard"
+                | "agent_smart_click"
+                | "agent_file_dialog"
+        )
+        || (n == "agent_macro" && a["operation"] == "run");
     let needs_session = n.starts_with("agent_")
         && !matches!(
             n,
@@ -207,7 +213,12 @@ async fn execute(s: Arc<Shared>, n: &str, a: Value) -> R<Value> {
     }
     let _busy = if matches!(
         n,
-        "agent_interrupt" | "agent_watch" | "agent_visual_wait" | "process_monitor"
+        "agent_input_state"
+            | "agent_input_cancel"
+            | "agent_interrupt"
+            | "agent_watch"
+            | "agent_visual_wait"
+            | "process_monitor"
     ) {
         None
     } else {
@@ -219,7 +230,11 @@ async fn execute(s: Arc<Shared>, n: &str, a: Value) -> R<Value> {
         )
     };
     access.check()?;
-    let r = if n.starts_with("agent_") && !matches!(n, "agent_open_folder" | "agent_interrupt") {
+    let r = if n == "agent_frame_sequence" {
+        frames::series(&access, &a).await?
+    } else if timed::handles(n) {
+        timed::run(&access, n, &a).await?
+    } else if n.starts_with("agent_") && !matches!(n, "agent_open_folder" | "agent_interrupt") {
         desktop::run(&access, n, &a).await?
     } else {
         let x = access.clone();
@@ -252,6 +267,9 @@ pub(super) async fn handle(s: Arc<Shared>, n: &str, a: Value, id: Value) -> Resp
         Ok(mut v) => {
             let mut content = Vec::new();
             if let Some(obj) = v.as_object_mut() {
+                if let Some(Value::Array(images)) = obj.remove("frame_images") {
+                    content.extend(images);
+                }
                 for key in ["image", "after_image"] {
                     if let Some(image) = obj.remove(key).filter(|i| i["type"] == "image") {
                         content.push(image)

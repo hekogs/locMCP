@@ -158,6 +158,25 @@ fn label(tool: &str, a: &serde_json::Value) -> Label {
         }
         "agent_open_folder" => ("Открывает Проводник", "Opening File Explorer"),
         "agent_window_layout" => ("Располагает окна", "Arranging windows"),
+        "agent_frame_sequence" => ("Получает серию кадров", "Capturing window frames"),
+        "agent_mouse_hold" => ("Удерживает кнопку мыши", "Holding a mouse button"),
+        "agent_mouse_drag_relative" => ("Перетаскивает мышью", "Dragging with the mouse"),
+        "agent_mouse_path" => (
+            "Перемещает мышь по заданному пути",
+            "Following a mouse path",
+        ),
+        "agent_input_state" => ("Проверяет состояние ввода", "Checking input state"),
+        "agent_input_cancel" => ("Останавливает ввод", "Cancelling input"),
+        "agent_input_test" => (
+            "Проверяет совместимость ввода",
+            "Testing input compatibility",
+        ),
+        "agent_key_hold" => ("Удерживает клавишу", "Holding a key"),
+        "agent_mouse_relative" => ("Перемещает мышь", "Moving the mouse"),
+        "agent_input_sequence" => (
+            "Выполняет последовательность ввода",
+            "Running an input sequence",
+        ),
         "agent_action" | "agent_step" => match a["action"].as_str() {
             Some("type_text" | "type" | "set_value") => ("Вводит текст", "Entering text"),
             Some("click" | "point_click" | "click_at") => {
