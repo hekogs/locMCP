@@ -1,4 +1,4 @@
-# locMCP 0.1.9 on Windows
+# locMCP 0.1.10 on Windows
 
 The Rust core owns workspaces, endpoints and agent sessions. The GPUI application selects the active endpoint, mode and workspace. The server runs independently of the GPUI application.
 

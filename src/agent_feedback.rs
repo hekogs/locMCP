@@ -6,6 +6,7 @@ type Result<T> = std::result::Result<T, String>;
 
 struct Feedback {
     tree: bool,
+    on_failure: bool,
     image: bool,
     expect: Option<Wait>,
 }
@@ -13,7 +14,7 @@ struct Feedback {
 impl Feedback {
     fn parse(args: &Value, screenshots: bool) -> Result<Self> {
         let (tree, image) = match args.get("observe_after").map(Value::as_str) {
-            None | Some(Some("none")) => (false, false),
+            None | Some(Some("none" | "on_failure")) => (false, false),
             Some(Some("tree")) => (true, false),
             Some(Some("screenshot")) => (false, true),
             Some(Some("both")) => (true, true),
@@ -43,6 +44,7 @@ impl Feedback {
             .transpose()?;
         Ok(Self {
             tree,
+            on_failure: args["observe_after"] == "on_failure",
             image,
             expect,
         })
@@ -117,7 +119,9 @@ pub(crate) async fn run(
             "delivered_unverified"
         });
     }
-    if after.tree {
+    if after.tree
+        || (after.on_failure && (!complete || result["verified"] == false || result["ok"] == false))
+    {
         match call(client, "agent_snapshot".into(), json!({})).await {
             Ok(tree) => {
                 result["snapshot"] = tree;

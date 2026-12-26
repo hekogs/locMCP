@@ -159,6 +159,13 @@ pub(super) fn lookup(
     let tools = catalog();
     match n {
         "tool_catalog" => {
+            let compact = args
+                .get("compact")
+                .map(|v| v.as_bool().ok_or("Invalid compact"))
+                .transpose()?
+                .unwrap_or(false);
+            let mut denied = Vec::new();
+            let mut unlisted = Vec::new();
             let mut groups = json!({});
             for g in GROUPS.iter().copied().chain(["common"]) {
                 if category
@@ -171,14 +178,28 @@ pub(super) fn lookup(
                                 let n = t["name"].as_str().unwrap();
                                 group(n) == g && category.is_none_or(|c| in_group(n, c))
                             })
-                            .map(summarize)
+                            .map(|t| {
+                                if !compact {
+                                    return summarize(t);
+                                }
+                                if !allowed.contains(&t["name"]) {
+                                    denied.push(&t["name"]);
+                                }
+                                if !listed(t["name"].as_str().unwrap()) {
+                                    unlisted.push(&t["name"]);
+                                }
+                                t["name"].clone()
+                            })
                             .collect::<Vec<_>>()
                     );
                 }
             }
-            Ok(
-                json!({"groups":groups,"total":tools.len(),"profile":scope,"endpoint":"/mcp/{category}","default":"/mcp"}),
-            )
+            let mut result = json!({"groups":groups,"total":tools.len(),"profile":scope,"endpoint":"/mcp/{category}","default":"/mcp"});
+            if compact {
+                result["denied"] = json!(denied);
+                result["unlisted"] = json!(unlisted);
+            }
+            Ok(result)
         }
         "tool_inspect" => {
             let t = tools
@@ -204,7 +225,18 @@ pub(super) fn lookup(
                 }
                 let keys = t["inputSchema"]["properties"]
                     .as_object()
-                    .map(|o| o.keys().cloned().collect::<Vec<_>>().join(" "))
+                    .map(|o| {
+                        o.keys()
+                            .filter(|k| {
+                                !matches!(
+                                    k.as_str(),
+                                    "activity_label" | "activity_progress" | "agent_session_id"
+                                ) || q.split_whitespace().any(|word| word == k.as_str())
+                            })
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })
                     .unwrap_or_default();
                 let index = format!(
                     "{} {} {} {} {}",
@@ -221,7 +253,10 @@ pub(super) fn lookup(
                     matches.push(hit);
                 }
             }
-            matches.sort_by_key(|t| !t["name"].as_str().unwrap().contains(&q));
+            matches.sort_by_key(|t| {
+                let name = t["name"].as_str().unwrap();
+                (name != q, !name.starts_with(&q), !name.contains(&q))
+            });
             Ok(json!({"matches":matches}))
         }
         "connector_diagnostics" => {

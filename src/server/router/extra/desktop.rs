@@ -83,6 +83,7 @@ async fn watch(x: &Access, a: &Value) -> R<Value> {
     let conditions = array(a, "conditions", 6)?;
     let deadline = Instant::now() + Duration::from_millis(num(a, "timeout_ms", 5000, 20000)?);
     let mut prev = vec![None; conditions.len()];
+    let mut files = vec![None; conditions.len()];
     let mut since = vec![Instant::now(); conditions.len()];
     let any = match a["match"].as_str() {
         None | Some("all") => false,
@@ -101,6 +102,44 @@ async fn watch(x: &Access, a: &Value) -> R<Value> {
                     } else {
                         !hash(&w.artifact_bytes(&p, 8 << 20)?)
                             .eq_ignore_ascii_case(string(item, "sha256")?)
+                    }
+                }
+                "file_updated" | "file_stable" => {
+                    let stable = item["kind"] == "file_stable";
+                    let interval =
+                        Duration::from_millis(num(item, "stable_ms", 600, 10000)?.max(150));
+                    let (w, path) = x.target(string(item, "path")?)?;
+                    let metadata = tokio::task::spawn_blocking(move || w.checked_metadata(&path))
+                        .await
+                        .map_err(|_| "File watch worker unavailable")?;
+                    x.check()?;
+                    match metadata {
+                        Ok(meta) => {
+                            if !meta.is_file() {
+                                return Err("File watch requires a regular file".into());
+                            }
+                            let stamp = (
+                                meta.len(),
+                                meta.modified().map_err(|e| e.to_string())?,
+                                meta.created().ok(),
+                            );
+                            if stable {
+                                if files[i] != Some(stamp) {
+                                    files[i] = Some(stamp);
+                                    since[i] = Instant::now();
+                                }
+                                since[i].elapsed() >= interval
+                            } else {
+                                *files[i].get_or_insert(stamp) != stamp
+                            }
+                        }
+                        Err(_) if stable => {
+                            // A missing file or an active writer interrupts the quiet period.
+                            files[i] = None;
+                            false
+                        }
+                        Err(_) if files[i].is_some() => false,
+                        Err(e) => return Err(e),
                     }
                 }
                 "exited" => !running(pid(item)?)?,
@@ -130,9 +169,13 @@ async fn watch(x: &Access, a: &Value) -> R<Value> {
             !results.contains(&false)
         };
         if matched || Instant::now() >= deadline {
+            x.check()?;
             return Ok(json!({"matched":matched,"conditions":results}));
         }
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        tokio::time::sleep(
+            Duration::from_millis(200).min(deadline.saturating_duration_since(Instant::now())),
+        )
+        .await;
     }
 }
 async fn layout(x: &Access, a: &Value) -> R<Value> {

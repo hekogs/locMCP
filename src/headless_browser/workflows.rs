@@ -100,6 +100,26 @@ fn page_rows(
     rows.sort_by(|a, b| a["page_id"].as_str().cmp(&b["page_id"].as_str()));
     rows
 }
+fn wait_download_status(
+    timeout: Duration,
+    mut sample: impl FnMut() -> Result<Value>,
+) -> Result<Value> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let state = sample()?;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero()
+            || !matches!(
+                state["status"].as_str(),
+                Some("awaiting_start" | "in_progress")
+            )
+        {
+            return Ok(state);
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(100)));
+    }
+}
+
 impl Browser {
     fn wf_rows(&mut self) -> Result<Vec<Value>> {
         let r = self.cdp.call("Target.getTargets", json!({}), None)?;
@@ -529,7 +549,21 @@ impl Browser {
             return Err("DOWNLOAD_PAGE_CHANGED: use the original page and frame".into());
         }
         if op == "status" {
-            return self.wf_progress(&frame);
+            let ms = args.get("wait_ms").map_or(Ok(0), |v| {
+                v.as_u64().filter(|n| *n <= 8000).ok_or("Invalid wait_ms")
+            })?;
+            if ms == 0 {
+                return self.wf_progress(&frame);
+            }
+            return wait_download_status(Duration::from_millis(ms), || {
+                if !active() || !self.lease_active() {
+                    return Err("BROWSER_REVOKED".into());
+                }
+                if !self.lease.as_ref().is_some_and(|l| l.detached()) {
+                    self.cdp.verify_placement()?;
+                }
+                self.wf_progress(&frame)
+            });
         }
         let path = field(args, "path")?;
         if path.is_empty() || path.len() > 1024 {
@@ -694,6 +728,24 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0]["page_id"], "good");
         assert_eq!(rows[0]["opener_page_id"], "owned");
+    }
+    #[test]
+    fn status_wait_preserves_pending_and_handles_completion_and_revocation() {
+        let mut steps = ["awaiting_start", "in_progress", "ready"].into_iter();
+        let result = wait_download_status(Duration::from_secs(3), || {
+            Ok(json!({"status":steps.next().unwrap()}))
+        })
+        .unwrap();
+        assert_eq!(result["status"], "ready");
+        for state in ["in_progress", "canceled"] {
+            assert_eq!(
+                wait_download_status(Duration::ZERO, || Ok(json!({"status":state}))).unwrap()["status"],
+                state
+            );
+        }
+        assert!(
+            wait_download_status(Duration::from_secs(3), || Err("BROWSER_REVOKED".into())).is_err()
+        );
     }
     #[test]
     fn upload_discloses_recipient_not_credentials_paths_or_fragments() {

@@ -218,7 +218,7 @@ cargo build --manifest-path ui/Cargo.toml --locked --release
 После сборки релиза в каталоге releases/ создаются ZIP-архив и файл с его контрольной суммой .sha256. Внутри архива также находится файл SHA256SUMS.txt с контрольными суммами компонентов.
 
 ```text
-Get-FileHash .\releases\locMCP-0.1.9-windows-x64.zip -Algorithm SHA256
+Get-FileHash .\releases\locMCP-0.1.10-windows-x64.zip -Algorithm SHA256
 ```
 
 > [!IMPORTANT]

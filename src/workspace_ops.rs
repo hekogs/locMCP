@@ -340,7 +340,7 @@ impl Workspace {
         }
         Ok(value)
     }
-    pub fn info(&self, path: &str) -> Result<Value> {
+    pub(crate) fn checked_metadata(&self, path: &str) -> Result<fs::Metadata> {
         if path.len() > 4096 || Path::new(path).components().count() > MAX_DEPTH {
             return Err("Invalid metadata path".into());
         }
@@ -383,6 +383,11 @@ impl Workspace {
         } else {
             return Err("Expected regular file or directory".into());
         };
+        Ok(meta)
+    }
+
+    pub fn info(&self, path: &str) -> Result<Value> {
+        let meta = self.checked_metadata(path)?;
         let timestamp = |time: std::io::Result<std::time::SystemTime>| {
             time.ok()
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
@@ -588,6 +593,66 @@ impl Workspace {
         regex: bool,
         active: impl Fn() -> bool,
     ) -> Result<Value> {
+        self.search_with_options(
+            path,
+            query,
+            kind,
+            limit,
+            case_sensitive,
+            regex,
+            &Value::Null,
+            active,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Preserve existing search flags for direct callers"
+    )]
+    pub(crate) fn search_with_options(
+        &self,
+        path: &str,
+        query: &str,
+        kind: &str,
+        limit: usize,
+        case_sensitive: bool,
+        regex: bool,
+        options: &Value,
+        active: impl Fn() -> bool,
+    ) -> Result<Value> {
+        let output = options
+            .get("output")
+            .map_or(Some("matches"), Value::as_str)
+            .filter(|s| matches!(*s, "matches" | "files" | "count"))
+            .ok_or("Invalid search output")?;
+        let context = options
+            .get("context_lines")
+            .map_or(Some(0), Value::as_u64)
+            .filter(|n| *n <= 10)
+            .ok_or("Invalid context_lines")? as usize;
+        if context > 0 && (kind != "content" || output != "matches") {
+            return Err("Context requires content search with matches output".into());
+        }
+        let mut extensions = Vec::new();
+        if let Some(list) = options.get("extensions") {
+            for ext in list
+                .as_array()
+                .filter(|a| (1..=32).contains(&a.len()))
+                .ok_or("Invalid extensions")?
+            {
+                let ext = ext
+                    .as_str()
+                    .ok_or("Expected extension")?
+                    .trim_start_matches('.');
+                if ext.is_empty() || ext.len() > 64 || ext.contains(['/', '\\', '*']) {
+                    return Err("Invalid extension".into());
+                }
+                extensions.push(format!(".{}", ext.to_lowercase()));
+            }
+        }
+        let mut count = 0usize;
+        let mut matching_lines = 0usize;
+        let mut matched_files = 0usize;
         if query.is_empty()
             || query.len() > 512
             || query.contains('\0')
@@ -672,14 +737,28 @@ impl Workspace {
                     } else {
                         truncated = true;
                     }
-                    if kind == "name" && contains(&entry.file_name().to_string_lossy()) {
-                        matches.push(json!({"path":relative,"kind":"directory"}));
+                    if kind == "name"
+                        && output != "files"
+                        && extensions.is_empty()
+                        && contains(&entry.file_name().to_string_lossy())
+                    {
+                        if output == "count" {
+                            count += 1;
+                        } else {
+                            matches.push(json!({"path":relative,"kind":"directory"}));
+                        }
                     }
                     continue;
                 }
                 if !meta.is_file() {
                     skipped += 1;
                     continue;
+                }
+                if !extensions.is_empty() {
+                    let name = entry.file_name().to_string_lossy().to_lowercase();
+                    if !extensions.iter().any(|ext| name.ends_with(ext)) {
+                        continue;
+                    }
                 }
                 if kind == "name" && !contains(&entry.file_name().to_string_lossy()) {
                     continue;
@@ -693,7 +772,12 @@ impl Workspace {
                     continue;
                 }
                 if kind == "name" {
-                    matches.push(json!({"path":relative,"kind":"file"}));
+                    if output == "count" {
+                        count += 1;
+                        matched_files += 1;
+                    } else {
+                        matches.push(json!({"path":relative,"kind":"file"}));
+                    }
                     continue;
                 }
                 let Ok(m) = file.metadata() else {
@@ -733,23 +817,98 @@ impl Workspace {
                     skipped += 1;
                     continue;
                 };
+                let mut hits = Vec::new();
+                let mut counted = false;
                 for (i, line) in content.lines().enumerate() {
                     if !active() {
                         return Err("Search access revoked".into());
                     }
-                    if Instant::now() >= deadline || matches.len() >= limit {
+                    if Instant::now() >= deadline
+                        || matches.len() >= limit
+                        || (context > 0 && matching_lines >= limit)
+                    {
                         truncated = true;
-                        break 'walk;
+                        break;
+                    }
+                    if output == "count" {
+                        let before = count;
+                        matcher
+                            .find_iter(line.as_bytes(), |_| {
+                                count += 1;
+                                true
+                            })
+                            .map_err(|_| "Search matcher failed")?;
+                        if count > before {
+                            matching_lines += 1;
+                            if !counted {
+                                matched_files += 1;
+                                counted = true;
+                            }
+                        }
+                        continue;
                     }
                     if contains(line) {
+                        if output == "files" {
+                            matches.push(json!({"path":relative,"kind":"file"}));
+                            break;
+                        }
+                        if context > 0 {
+                            hits.push(i);
+                            matching_lines += 1;
+                            continue;
+                        }
                         matches.push(json!({"path":relative,"kind":"file","line":i+1,"preview":line.chars().take(240).collect::<String>()}));
                     }
                 }
+                if !hits.is_empty() {
+                    let mut groups: Vec<(usize, usize, Vec<usize>)> = Vec::new();
+                    for hit in hits {
+                        let first = hit.saturating_sub(context);
+                        if let Some((_, last, ids)) = groups.last_mut()
+                            && first <= *last
+                        {
+                            *last = hit + context;
+                            ids.push(hit + 1);
+                        } else {
+                            groups.push((first, hit + context, vec![hit + 1]));
+                        }
+                    }
+                    let mut lines = content.lines();
+                    let mut pos = 0;
+                    for (first, last, ids) in groups {
+                        let mut clipped = false;
+                        let previews: Vec<String> = lines
+                            .by_ref()
+                            .skip(first - pos)
+                            .take(last - first + 1)
+                            .map(|l| {
+                                let preview = l.chars().take(240).collect::<String>();
+                                clipped |= preview.len() != l.len();
+                                preview
+                            })
+                            .collect();
+                        pos = first + previews.len();
+                        matches.push(json!({"path":relative,"kind":"file","start_line":first+1,"end_line":pos,
+                            "match_lines":ids,"preview":previews.join("\n"),"clipped":clipped}));
+                    }
+                }
+                if Instant::now() >= deadline || (context > 0 && matching_lines >= limit) {
+                    truncated = true;
+                    break 'walk;
+                }
             }
         }
-        Ok(
-            json!({"matches":matches,"scanned_entries":scanned,"scanned_bytes":bytes,"skipped_entries":skipped,"truncated":truncated}),
-        )
+        let mut result = json!({"scanned_entries":scanned,"scanned_bytes":bytes,"skipped_entries":skipped,"truncated":truncated});
+        if output == "count" {
+            result["count"] = json!(count);
+            result["matched_files"] = json!(matched_files);
+            if kind == "content" {
+                result["matching_lines"] = json!(matching_lines);
+            }
+        } else {
+            result["matches"] = Value::Array(matches);
+        }
+        Ok(result)
     }
 }
 

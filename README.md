@@ -218,7 +218,7 @@ Completed release archives and checksums are saved in the releases/ directory.
 After the release build, a ZIP archive and its corresponding .sha256 checksum file are created in the releases/ directory. The archive also contains a SHA256SUMS.txt file with component checksums.
 
 ```text
-Get-FileHash .\releases\locMCP-0.1.9-windows-x64.zip -Algorithm SHA256
+Get-FileHash .\releases\locMCP-0.1.10-windows-x64.zip -Algorithm SHA256
 ```
 
 > [!IMPORTANT]

@@ -13,15 +13,28 @@ fn schema_tools() -> Vec<Value> {
         ),
         tool(
             "workspace_read",
-            "Read a UTF-8 workspace file; result also includes a single-use observation_id for mutation.",
-            json!({"path":{"type":"string"}}),
+            "Read UTF-8 (up to 1 MiB). Omit ranges for full text. Use start_line/end_line (end_line alone for first N), tail_lines for last N, or start_char/end_char for Unicode scalar positions. Bounds are 1-based, inclusive. Do not mix modes. Single-use observation_id covers the whole file. For logs use incremental=true (optionally tail_lines), then pass next_cursor as cursor within 300 s. Reset returns a new snapshot.",
+            json!({
+                "path":{"type":"string"},
+                "start_line":{"type":"integer","minimum":1},
+                "end_line":{"type":"integer","minimum":1},
+                "tail_lines":{"type":"integer","minimum":1},
+                "start_char":{"type":"integer","minimum":1},
+                "end_char":{"type":"integer","minimum":1},
+                "incremental":{"type":"boolean"},
+                "cursor":{"type":"string","minLength":32,"maxLength":32}
+            }),
             json!(["path"]),
             true,
         ),
     ];
     t.push(tool("workspace_observe","Observe a regular file up to 64 MiB (including binary) without returning contents. Pass observation_id to the next edit/write/move in scoped modes.",json!({"path":{"type":"string"}}),json!(["path"]),true));
     t.push(tool("workspace_info","Read metadata of a regular file or directory, including byte size, timestamps (Unix seconds), and read-only attribute. No file content; directories have null size. Empty path means workspace root.",json!({"path":{"type":"string","default":""}}),json!([]),true));
-    t.push(tool("workspace_search", "Bounded recursive literal or ripgrep-regex search by file/directory name or UTF-8 file content inside the workspace. Protected paths excluded except in Unlock; links excluded; returns paths, line numbers and bounded previews. Inspect truncated/skipped counts.", json!({"path":{"type":"string","default":""},"query":{"type":"string","minLength":1,"maxLength":512},"kind":{"type":"string","enum":["name","content"],"default":"name"},"limit":{"type":"integer","minimum":1,"maximum":100,"default":50},"case_sensitive":{"type":"boolean","default":false},"regex":{"type":"boolean","default":false}}),json!(["query"]),true));
+    t.push(tool("workspace_search", "Bounded recursive literal or ripgrep-regex search by file/directory name or UTF-8 file content inside the workspace. Protected paths excluded except in Unlock; links excluded; returns paths, line numbers and bounded previews. Inspect truncated/skipped counts. Content search supports merged context and occurrence counts. files lists unique paths.", json!({"path":{"type":"string","default":""},"query":{"type":"string","minLength":1,"maxLength":512},"kind":{"type":"string","enum":["name","content"],"default":"name"},"limit":{"type":"integer","minimum":1,"maximum":100,"default":50},"case_sensitive":{"type":"boolean","default":false},"regex":{"type":"boolean","default":false},
+        "extensions":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":32},
+        "output":{"type":"string","enum":["matches","count","files"]},
+        "context_lines":{"type":"integer","minimum":0,"maximum":10}
+    }),json!(["query"]),true));
     {
         let mut write = tool(
             "workspace_write",
@@ -56,9 +69,13 @@ fn schema_tools() -> Vec<Value> {
     {
         let mut edit = tool(
             "workspace_edit",
-            "Replace exact UTF-8 text. scope=file checks the entire file (default). scope=fragment requires exactly one nonempty literal match. Preserve line endings. Read again after conflicts.",
-            json!({"path":{"type":"string"},"scope":{"type":"string","enum":["file","fragment"],"default":"file"},"expected":{"type":"string"},"replacement":{"type":"string"},"observation_id":{"type":"string","description":"Required in Write/Full; read first."}}),
-            json!(["path", "expected", "replacement"]),
+            "Use expected + replacement for the entire file or a unique nonempty fragment (scope=fragment). Alternatively use edits with observation_id: original 1-based inclusive lines, no overlap. insert_after uses start_line (0 prepends). Missing line separators are supplied. Reread on conflict.",
+            json!({"path":{"type":"string"},"scope":{"type":"string","enum":["file","fragment"],"default":"file"},"expected":{"type":"string"},"replacement":{"type":"string"},"observation_id":{"type":"string","description":"Required in Write/Full and for line edits; read first."},
+            "edits":{"type":"array","minItems":1,"maxItems":20,"items":{"type":"object","additionalProperties":false,"required":["op","start_line"],"properties":{
+                "op":{"type":"string","enum":["replace","delete","insert_after"]},
+                "start_line":{"type":"integer","minimum":0},"end_line":{"type":"integer","minimum":1},"text":{"type":"string"}
+            }}}}),
+            json!(["path"]),
             false,
         );
         edit["annotations"]["destructiveHint"] = json!(true);
@@ -231,7 +248,7 @@ pub(crate) fn sequence_properties(name: &str) -> &'static Value {
 }
 fn build_catalog() -> Vec<Value> {
     let mut list = schema_tools();
-    list.push(tool("task_manage","Persistent workspace Task Rooms: room_create returns a private room_key, pass it on EVERY room call; room_reattach requires key and exact label. Keep key privately for later reconnect. Create without a room_key creates a new private persistent room and returns its key. List without a key returns no tasks; all other task access requires a room_key. Read can inspect; Write+ creates, updates, checkpoints, resumes, removes. Revision required for updates/checkpoints/resume. Resume records status only; never executes commands. Task contents must not contain credentials. Explicit context_discover lists workspace room labels/IDs; context_reattach in Write+ requires exact room_id or task_id and label, mints additional capability. Create with steps, step_update records evidence; final_review requires checks, no open risks, and all steps done; complete requires current passing review. Evidence is agent-reported, not independently verified.",json!({"operation":{"type":"string","enum":["room_create","room_reattach","room_remove","context_create","context_discover","context_reattach","list","get","create","update","checkpoint","resume","step_update","final_review","complete","remove"]},"room_key":{"type":"string","minLength":64,"maxLength":64},"label":{"type":"string","maxLength":256},"id":{"type":"string"},"title":{"type":"string","maxLength":256},"status":{"type":"string","enum":["pending","running","blocked","completed","failed","cancelled"]},"note":{"type":"string","maxLength":4096},"summary":{"type":"string","maxLength":4096},"revision":{"type":"integer","minimum":0},"room_id":{"type":"string"},"task_id":{"type":"string"},"steps":{"type":"array","maxItems":64,"items":{"type":"object","properties":{"title":{"type":"string","maxLength":256}},"required":["title"]}},"step_id":{"type":"string"},"step_status":{"type":"string","enum":["pending","running","blocked","completed","failed"]},"review_status":{"type":"string","enum":["pass","failed"]},"evidence":{"type":"array","maxItems":64,"items":{"type":"string","maxLength":4096}},"open_risks":{"type":"array","maxItems":64,"items":{"type":"string","maxLength":4096}},"missing_checks":{"type":"array","maxItems":64,"items":{"type":"string","maxLength":4096}}}),json!(["operation"]),false));
+    list.push(tool("task_manage","Persistent workspace Task Rooms: room_create returns a private room_key, pass it on EVERY room call; room_reattach requires key and exact label. Keep key privately for later reconnect. Create without a room_key creates a new private persistent room and returns its key. List without a key returns no tasks; all other task access requires a room_key. Read can inspect; Write+ creates, updates, checkpoints, resumes, removes. Revision required for updates/checkpoints/resume. Resume records status only; never executes commands. Task contents must not contain credentials. Explicit context_discover lists workspace room labels/IDs; context_reattach in Write+ requires exact room_id or task_id and label, mints additional capability. Create with steps, step_update records evidence; final_review requires checks, no open risks, and all steps done; complete requires current passing review. Evidence is agent-reported, not independently verified.",json!({"compact":{"type":"boolean","description":"Short replies for update, checkpoint, resume, step_update, final_review and complete."},"operation":{"type":"string","enum":["room_create","room_reattach","room_remove","context_create","context_discover","context_reattach","list","get","create","update","checkpoint","resume","step_update","final_review","complete","remove"]},"room_key":{"type":"string","minLength":64,"maxLength":64},"label":{"type":"string","maxLength":256},"id":{"type":"string"},"title":{"type":"string","maxLength":256},"status":{"type":"string","enum":["pending","running","blocked","completed","failed","cancelled"]},"note":{"type":"string","maxLength":4096},"summary":{"type":"string","maxLength":4096},"revision":{"type":"integer","minimum":0},"room_id":{"type":"string"},"task_id":{"type":"string"},"steps":{"type":"array","maxItems":64,"items":{"type":"object","properties":{"title":{"type":"string","maxLength":256}},"required":["title"]}},"step_id":{"type":"string"},"step_status":{"type":"string","enum":["pending","running","blocked","completed","failed"]},"review_status":{"type":"string","enum":["pass","failed"]},"evidence":{"type":"array","maxItems":64,"items":{"type":"string","maxLength":4096}},"open_risks":{"type":"array","maxItems":64,"items":{"type":"string","maxLength":4096}},"missing_checks":{"type":"array","maxItems":64,"items":{"type":"string","maxLength":4096}}}),json!(["operation"]),false));
     list.push(tool("artifact_manage","Publish a bounded immutable copy of an existing regular workspace file with SHA-256; register aliases publish. Read/get/list return metadata or bounded byte chunks, default base64, optional UTF8 for complete chunks. Write+ publishes/deletes snapshots; original files remain. 64 MiB/file, 512 MiB total on disk, workspace-bound persistent expiry 60..604800 seconds (default 86400). download_link returns a signed local-only URL valid up to 10 minutes or until disconnect. transfer returns a verified manifest for remote retrieval with artifact_manage read over the authenticated MCP connection.",json!({"operation":{"type":"string","enum":["list","get","publish","register","read","remove","delete","download_link","transfer"]},"id":{"type":"string"},"path":{"type":"string"},"label":{"type":"string","maxLength":256},"retention_seconds":{"type":"integer","minimum":60,"maximum":604800},"offset":{"type":"integer","minimum":0},"length":{"type":"integer","minimum":1,"maximum":262144},"encoding":{"type":"string","enum":["base64","utf8"],"default":"base64"}}),json!(["operation"]),false));
     list.push(tool("policy_status","Read server version, tool catalog fingerprint, process permissions, workspace, active mode and grants. Tool discovery is stable; permissions are checked at execution. Pass client_tools for a connector comparison.",json!({"client_tools":{"type":"array","maxItems":256,"items":{"type":"string","maxLength":100}}}),json!([]),true));
     let mut skills = tool(
@@ -289,7 +306,7 @@ pub(super) fn server_capabilities() -> &'static Value {
 fn add_terminal(t: &mut Vec<Value>) {
     let mut start = tool(
         "terminal_start",
-        "Start an owned PowerShell or CMD process in Full or Unlock. Arbitrary commands run with current Windows user rights, can access outside workspace, and are not sandboxed. Use cwd to select the initial directory.",
+        "Start an owned PowerShell or CMD process in Full or Unlock. Arbitrary commands run with current Windows user rights, can access outside workspace, and are not sandboxed. Use cwd to select the initial directory. For short commands use wait_ms=3000 to include the first output slice and exit_code. Continue with terminal_read at next_offset, never relaunch on timeout. Visible and interactive starts return immediately.",
         json!({"shell":{"type":"string","enum":["powershell","cmd"]},"operation":{"type":"string","enum":["version","location","list_workspace","echo_input"]},"pty":{"type":"boolean"},"cols":{"type":"integer","minimum":40,"maximum":240},"rows":{"type":"integer","minimum":10,"maximum":100}}),
         json!([]),
         false,
@@ -305,6 +322,8 @@ fn add_terminal(t: &mut Vec<Value>) {
     {
         start["inputSchema"]["properties"]["visible"] = json!({"type":"boolean","description":"Local visible native console, no remote input/output capture; requires Unlock and excludes pty"});
     }
+    let wait_ms = json!({"type":"integer","minimum":0,"maximum":30000,"default":0,"description":"Max wait in ms. Zero returns immediately. Timeout leaves the process running."});
+    start["inputSchema"]["properties"]["wait_ms"] = wait_ms.clone();
     start["annotations"]["openWorldHint"] = json!(true);
     start["annotations"]["destructiveHint"] = json!(true);
     t.push(start);
@@ -337,8 +356,8 @@ fn add_terminal(t: &mut Vec<Value>) {
     ));
     t.push(tool(
             "terminal_read",
-            "Read a bounded slice of merged stdout/stderr and process exit state. Absolute byte offsets: start_offset is oldest retained byte; gap=true indicates dropped older output. Use next_offset for subsequent reads.",
-            json!({"session_id":{"type":"string"},"offset":{"type":"integer","minimum":0}}),
+            "Read a bounded slice of merged stdout/stderr and process exit state. Absolute byte offsets: start_offset is oldest retained byte; gap=true indicates dropped older output. Use next_offset for subsequent reads and wait_ms=5000 to wait for new output or completion.",
+            json!({"session_id":{"type":"string"},"offset":{"type":"integer","minimum":0},"wait_ms":wait_ms}),
             json!(["session_id"]),
             true,
         ));
@@ -451,8 +470,8 @@ fn add_browser(t: &mut Vec<Value>) {
     t.push(history);
     let mut download = tool(
         "browser_download",
-        "Arm a one-file browser download, trigger it with an action, then finish to a new workspace-relative path. Max 1 MiB export. Cancel disables downloads.",
-        json!({"page_id":{"type":"string"},"frame_id":{"type":"string"},"operation":{"type":"string","enum":["arm","finish","cancel","save","wait","status"]},"path":{"type":"string"},"observation_id":{"type":"string"},"reference":{"type":"string"},"timeout_ms":{"type":"integer","minimum":100,"maximum":8000},"publish":{"type":"boolean","description":"Also publish the verified exported file"}}),
+        "Arm a one-file browser download, trigger it with an action, then finish to a new workspace-relative path. Max 1 MiB export. Cancel disables downloads. Use status with wait_ms to await ready/canceled without saving; wait requires path and exports.",
+        json!({"page_id":{"type":"string"},"frame_id":{"type":"string"},"operation":{"type":"string","enum":["arm","finish","cancel","save","wait","status"]},"wait_ms":{"type":"integer","minimum":0,"maximum":8000,"default":0,"description":"Only for status; timeout leaves the download armed."},"path":{"type":"string"},"observation_id":{"type":"string"},"reference":{"type":"string"},"timeout_ms":{"type":"integer","minimum":100,"maximum":8000},"publish":{"type":"boolean","description":"Also publish the verified exported file"}}),
         json!(["operation"]),
         false,
     );
@@ -693,7 +712,7 @@ fn add_agent(t: &mut Vec<Value>) {
                 "reference":{"type":"string","maxLength":80},"name":{"type":"string","maxLength":256},
                 "role":{"type":"string","maxLength":64},"automation_id":{"type":"string","maxLength":256},
                 "property":{"type":"string","enum":["exists","visible","enabled","checked","focused","expanded","selected"],"default":"exists"},
-                "expected":{"type":"boolean","description":"For element state or menu visibility; defaults to true."},
+                "expected":{"type":"boolean","description":"Window visibility, element state or menu visibility. Use false for disappearance. Defaults to true."},
                 "exact":{"type":"boolean","description":"Case-insensitive exact rather than substring match for title, text or name."},
                 "count":{"type":"integer","minimum":1,"maximum":200,"description":"Minimum matching UI elements for text mode."},
                 "event":{"type":"string","enum":["window_opened","window_closed","window_title_changed","focus_changed","menu_opened","menu_closed"]},

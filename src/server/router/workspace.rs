@@ -1,4 +1,168 @@
 use super::*;
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum LineEdit {
+    Replace {
+        start_line: usize,
+        end_line: Option<usize>,
+        text: String,
+    },
+    Delete {
+        start_line: usize,
+        end_line: Option<usize>,
+    },
+    InsertAfter {
+        start_line: usize,
+        text: String,
+    },
+}
+
+fn apply_lines(original: &str, edits: &Value) -> Result<String, String> {
+    let edits = edits
+        .as_array()
+        .filter(|a| (1..=20).contains(&a.len()))
+        .ok_or("Expected 1 to 20 line edits")?;
+    let body = original.strip_prefix('\u{feff}').unwrap_or(original);
+    let mut offsets = vec![original.len() - body.len()];
+    for line in body.split_inclusive('\n') {
+        offsets.push(offsets.last().unwrap() + line.len());
+    }
+    let eol = if body
+        .split_once('\n')
+        .is_some_and(|(s, _)| s.ends_with('\r'))
+    {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let mut spans = Vec::new();
+    for item in edits {
+        let op: LineEdit =
+            serde_json::from_value(item.clone()).map_err(|e| format!("Invalid line edit: {e}"))?;
+        let (start, end, mut text, insert) = match op {
+            LineEdit::Replace {
+                start_line,
+                end_line,
+                text,
+            } => (start_line, end_line.unwrap_or(start_line), text, false),
+            LineEdit::Delete {
+                start_line,
+                end_line,
+            } => (
+                start_line,
+                end_line.unwrap_or(start_line),
+                String::new(),
+                false,
+            ),
+            LineEdit::InsertAfter { start_line, text } => (start_line, start_line, text, true),
+        };
+        if start > end
+            || end >= offsets.len()
+            || (!insert && start == 0)
+            || (insert && text.is_empty())
+        {
+            return Err("Invalid original line range or empty insertion".into());
+        }
+        let from = offsets[if insert { start } else { start - 1 }];
+        let to = offsets[end];
+        if insert && start > 0 && !original[..from].ends_with('\n') {
+            text.insert_str(0, eol);
+        }
+        if !text.is_empty()
+            && !text.ends_with('\n')
+            && (to < original.len() || original.ends_with('\n'))
+        {
+            text.push_str(eol);
+        }
+        spans.push((from, to, text));
+    }
+    spans.sort_by_key(|s| (s.0, s.1));
+    let mut result = String::new();
+    let mut at = 0;
+    let mut last_insert = None;
+    for (from, to, text) in spans {
+        if from < at || (from == to && last_insert == Some(from)) {
+            return Err("Overlapping edits or duplicate insertions".into());
+        }
+        if from == to {
+            last_insert = Some(from);
+        }
+        result.push_str(&original[at..from]);
+        result.push_str(&text);
+        at = to;
+    }
+    result.push_str(&original[at..]);
+    Ok(result)
+}
+
+enum ReadRange {
+    Lines(usize, usize),
+    Tail(usize),
+    Chars(usize, usize),
+}
+
+impl ReadRange {
+    fn parse(args: &Value) -> Result<Option<Self>, String> {
+        let number = |key: &str| -> Result<Option<usize>, String> {
+            args.get(key)
+                .map(|v| {
+                    v.as_u64()
+                        .and_then(|n| usize::try_from(n).ok())
+                        .filter(|&n| n > 0)
+                        .ok_or_else(|| format!("{key} must be a positive integer"))
+                })
+                .transpose()
+        };
+        let lines = (number("start_line")?, number("end_line")?);
+        let chars = (number("start_char")?, number("end_char")?);
+        let tail = number("tail_lines")?;
+        let (start, end) = match (lines, chars, tail) {
+            ((None, None), (None, None), None) => return Ok(None),
+            ((None, None), (None, None), Some(n)) => return Ok(Some(Self::Tail(n))),
+            (bounds, (None, None), None) | ((None, None), bounds, None) => bounds,
+            _ => return Err("Choose line bounds, tail_lines or character bounds".into()),
+        };
+        let start = start.unwrap_or(1);
+        let end = end.unwrap_or(usize::MAX);
+        if start > end {
+            return Err("Range start exceeds end".into());
+        }
+        Ok(Some(if chars == (None, None) {
+            Self::Lines(start, end)
+        } else {
+            Self::Chars(start, end)
+        }))
+    }
+
+    fn extract(self, text: &str, meta: &mut Value) -> String {
+        // Inclusive line splitting keeps CRLF and the exact final newline for fragment edits.
+        let lines = || text.split_inclusive('\n');
+        let (unit, first, last, total) = match self {
+            Self::Chars(a, b) => ("char", a, b, text.chars().count()),
+            Self::Lines(a, b) => ("line", a, b, lines().count()),
+            Self::Tail(n) => {
+                let total = lines().count();
+                ("line", total.saturating_sub(n) + 1, total, total)
+            }
+        };
+        let start = (first - 1).min(total);
+        let end = last.min(total);
+        let offset = |n: usize| {
+            if n == total {
+                text.len()
+            } else if unit == "char" {
+                text.char_indices().nth(n).map_or(text.len(), |(i, _)| i)
+            } else {
+                lines().take(n).map(str::len).sum()
+            }
+        };
+        meta["range"] = json!({"unit":unit,"start":(start<end).then_some(start+1),
+            "end":(start<end).then_some(end),"total":total});
+        text[offset(start)..offset(end)].to_owned()
+    }
+}
+
 pub(super) async fn skill(s: Arc<Shared>, req: Value, id: Value) -> Response {
     let args = req["params"]["arguments"].clone();
     let result = tokio::task::spawn_blocking(move || {
@@ -40,13 +204,14 @@ pub(super) async fn search(s: Arc<Shared>, req: Value, id: Value) -> Response {
             state.active.load(Ordering::Acquire)
                 && state.mode.lock().is_ok_and(|m| *m == selected_mode)
         };
-        let mut value = target.search_pattern(
+        let mut value = target.search_with_options(
             &relative,
             query,
             kind,
             limit,
             args["case_sensitive"] == true,
             args["regex"] == true,
+            &args,
             active,
         )?;
         #[cfg(windows)]
@@ -318,18 +483,65 @@ pub(super) fn general(s: Arc<Shared>, req: Value, id: Value) -> Response {
                 "workspace_read" | "workspace_observe" => (|| {
                     let (w, p) = target(path.ok_or("Missing path")?)?;
                     let read = req["params"]["name"] == "workspace_read";
-                    let (meta, content) = s
-                        .observations
-                        .lock()
-                        .map_err(|_| "Observation store unavailable")?
-                        .issue(&w, &p, read)?;
+                    let range = if read { ReadRange::parse(args)? } else { None };
+                    let cursor = args
+                        .get("cursor")
+                        .map(|v| v.as_str().filter(|s| s.len() == 32).ok_or("Invalid cursor"))
+                        .transpose()?;
+                    let incremental = args
+                        .get("incremental")
+                        .map(|v| v.as_bool().ok_or("Invalid incremental"))
+                        .transpose()?
+                        .unwrap_or(cursor.is_some());
+                    if (cursor.is_some() && (!incremental || range.is_some()))
+                        || (incremental
+                            && (!read || !matches!(range, None | Some(ReadRange::Tail(_)))))
+                    {
+                        return Err(
+                            "Use incremental=true with optional tail_lines, then cursor alone"
+                                .into(),
+                        );
+                    }
+                    let (mut meta, content) = {
+                        let mut store = s
+                            .observations
+                            .lock()
+                            .map_err(|_| "Observation store unavailable")?;
+                        if incremental {
+                            store.issue_read(&w, &p, true, true, cursor)?
+                        } else {
+                            store.issue(&w, &p, read)?
+                        }
+                    };
                     if read {
+                        let text = content.unwrap_or_default();
+                        let result = match range {
+                            Some(range) => range.extract(&text, &mut meta),
+                            None => text,
+                        };
                         observation = Some(meta);
-                        Ok(content.unwrap_or_default())
+                        Ok(result)
                     } else {
                         Ok(meta.to_string())
                     }
                 })(),
+                "workspace_edit" if args.get("edits").is_some() => {
+                    (|| -> Result<String, String> {
+                        if ["expected", "replacement", "scope"]
+                            .iter()
+                            .any(|k| args.get(*k).is_some())
+                        {
+                            return Err("Do not mix line edits and literal replacements".into());
+                        }
+                        let (w, p) = target(path.ok_or("Missing path")?)?;
+                        let version =
+                            consume(&w, &p)?.ok_or("Line edits require observation_id")?;
+                        let original = w.read(&p)?;
+                        let updated = apply_lines(&original, &args["edits"])?;
+                        w.edit_observed(*mode, &p, &original, &updated, Some(&version))?;
+                        Ok("File edited".into())
+                    })()
+                }
                 "workspace_edit" => match (
                     path,
                     args["expected"].as_str(),

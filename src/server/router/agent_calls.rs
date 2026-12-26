@@ -72,15 +72,15 @@ async fn desktop_wait(s: Arc<Shared>, args: &Value) -> Result<Value, String> {
                 deadline,
                 tokio::task::spawn_blocking(move || {
                     let _guard = crate::agent_bridge::DESKTOP_ACTION.try_lock().ok()?;
-                    let visible = crate::desktop::targets();
+                    let (visible, complete) = crate::desktop::sample_targets();
                     let closed = closed_watch
                         .into_iter()
                         .find(|target| !target.still_exists());
-                    Some((visible, closed))
+                    Some((visible, closed, complete))
                 }),
             )
             .await;
-            let (visible, closed) = match sample {
+            let (visible, closed, complete) = match sample {
                 Err(_) => break,
                 Ok(Err(_)) => return Err("Desktop wait worker unavailable".into()),
                 Ok(Ok(None)) => {
@@ -159,7 +159,12 @@ async fn desktop_wait(s: Arc<Shared>, args: &Value) -> Result<Value, String> {
                         .collect(),
                 },
             };
-            if !found.is_empty() {
+            if wait.condition == WaitMode::Window && wait.expected == Some(false) {
+                last_known = complete || !found.is_empty();
+                if complete && found.is_empty() {
+                    return Ok(finish(true, true, json!({"visible":false,"windows":[]})));
+                }
+            } else if !found.is_empty() {
                 let issued = s
                     .window_ids
                     .lock()

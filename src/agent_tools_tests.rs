@@ -3,6 +3,18 @@ use super::*;
 fn windows_catalog_and_permission_matrix() {
     use sha2::{Digest, Sha256};
     assert_eq!(catalog().len(), 128);
+    for name in ["terminal_start", "terminal_read"] {
+        let schema = &catalog().iter().find(|t| t["name"] == name).unwrap()["inputSchema"];
+        let wait = &schema["properties"]["wait_ms"];
+        assert_eq!(wait["default"], 0);
+        assert_eq!(wait["maximum"], 30_000);
+        assert!(
+            !schema["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("wait_ms"))
+        );
+    }
     let catalog_hash = server_capabilities()["catalog_sha256"].as_str().unwrap();
     let mut matrix = Vec::new();
     for mode in [Mode::Read, Mode::Write, Mode::Full, Mode::Unlock] {
@@ -66,7 +78,7 @@ fn windows_catalog_and_permission_matrix() {
     assert_eq!(
         (catalog_hash, format!("{digest:x}").as_str()),
         (
-            "ab411e7847ad241e988e91dbaf9c24190eb7316892cce515d1b56dd43fc25d0c",
+            "9e98636176dd0af3865f4811edebdebe37473873d6cd1ecf89062371d2fd9936",
             "13903057d9d79f157a1dfdd0fd2fe501bafdd98547898bea717fc078bbf6539c"
         )
     );
@@ -93,6 +105,78 @@ fn fixture(mode: Mode) -> (std::path::PathBuf, LocalServer) {
     let s =
         LocalServer::start(Workspace::open(&root).unwrap(), Arc::new(Mutex::new(mode))).unwrap();
     (root, s)
+}
+
+#[test]
+fn compact_responses_preserve_permissions_and_tasks() {
+    let (root, s) = fixture(Mode::Full);
+    for name in ["agent_step", "agent_macro"] {
+        let observe = &catalog().iter().find(|t| t["name"] == name).unwrap()["inputSchema"]["properties"]
+            ["observe_after"];
+        assert_eq!(observe["default"], "tree");
+        assert!(
+            observe["enum"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("on_failure"))
+        );
+    }
+    let search = ok(&s, "tool_search", json!({"query":"agent"}));
+    let hits = search["matches"].as_array().unwrap();
+    assert!(hits.iter().any(|v| v["name"] == "agent_step"));
+    assert!(!hits.iter().any(|v| v["name"] == "workspace_read"));
+    assert_eq!(
+        ok(&s, "tool_search", json!({"query":"AGENT_STEP"}))["matches"][0]["name"],
+        "agent_step"
+    );
+    assert!(
+        !ok(&s, "tool_search", json!({"query":"agent_session_id"}))["matches"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let full = ok(&s, "tool_catalog", json!({}));
+    let short = ok(&s, "tool_catalog", json!({"compact":true}));
+    assert_eq!(full["total"], short["total"]);
+    for (g, items) in full["groups"].as_object().unwrap() {
+        for (i, item) in items.as_array().unwrap().iter().enumerate() {
+            let name = &short["groups"][g][i];
+            assert_eq!(name, &item["name"]);
+            for (flag, exceptions) in [("allowed", "denied"), ("listed", "unlisted")] {
+                assert_eq!(
+                    item[flag],
+                    !short[exceptions].as_array().unwrap().contains(name)
+                );
+            }
+        }
+    }
+    let size = |name, args| serde_json::to_vec(&call(&s, name, args)).unwrap().len();
+    let large = size("tool_catalog", json!({}));
+    let small = size("tool_catalog", json!({"compact":true}));
+    println!(
+        "catalog {large} -> {small}, search agent {}",
+        size("tool_search", json!({"query":"agent"}))
+    );
+    assert!(small < large);
+    let t = ok(
+        &s,
+        "task_manage",
+        json!({"operation":"create","title":"demo","compact":true}),
+    );
+    let mut a = json!({"id":t["id"],"room_key":t["room_key"],"operation":"update","status":"running","revision":0,"note":"keep","compact":true});
+    let ack = ok(&s, "task_manage", a.clone());
+    assert_eq!(ack["revision"], 1);
+    assert!(ack.get("note").is_none());
+    assert_eq!(call(&s, "task_manage", a.clone())["isError"], true);
+    a["operation"] = json!("get");
+    let task = ok(
+        &s,
+        "task_manage",
+        json!({"id":a["id"],"room_key":a["room_key"],"operation":"get"}),
+    );
+    assert_eq!(task["note"], "keep");
+    drop(s);
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -607,6 +691,227 @@ fn launch_with_arguments_and_request_close() {
 }
 
 #[test]
+fn incremental_read_tracks_prefix_rotation_and_reset() {
+    let (root, s) = fixture(Mode::Read);
+    let file = root.join("log.txt");
+    std::fs::write(&file, "a\nб").unwrap();
+    let read = |a: Value| call(&s, "workspace_read", a);
+    let first = read(json!({"path":"log.txt","incremental":true,"tail_lines":1}));
+    assert_eq!(first["content"][0]["text"], "б");
+    let args = |r: &Value| json!({"path":"log.txt","cursor":r["structuredContent"]["next_cursor"]});
+    let idle = read(args(&first));
+    assert_eq!(idle["structuredContent"]["status"], "unchanged");
+    assert_eq!(idle["content"][0]["text"], "");
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&file)
+        .unwrap()
+        .write_all("🙂\r\n".as_bytes())
+        .unwrap();
+    let more = read(args(&idle));
+    assert_eq!(more["content"][0]["text"], "🙂\r\n");
+    assert_eq!(more["structuredContent"]["status"], "appended");
+    assert_eq!(more["structuredContent"]["next_offset"], 10);
+    std::fs::write(&file, "new content longer than before").unwrap();
+    let reset = read(args(&more));
+    assert_eq!(reset["structuredContent"]["status"], "reset");
+    assert_eq!(
+        reset["content"][0]["text"],
+        "new content longer than before"
+    );
+    std::fs::rename(&file, root.join("old.txt")).unwrap();
+    std::fs::write(&file, "new content longer than before!").unwrap();
+    let rotated = read(args(&reset));
+    assert_eq!(rotated["structuredContent"]["status"], "reset");
+    std::fs::write(&file, "").unwrap();
+    assert_eq!(read(args(&rotated))["structuredContent"]["status"], "reset");
+    let mut bad = args(&first);
+    bad["path"] = json!("old.txt");
+    assert_eq!(read(bad)["isError"], true);
+    assert_eq!(
+        read(json!({"path":"log.txt","incremental":true,"end_line":2}))["isError"],
+        true
+    );
+    drop(s);
+    std::fs::remove_dir_all(root).unwrap();
+}
+#[test]
+fn smart_search_groups_and_counts() {
+    let (root, s) = fixture(Mode::Read);
+    std::fs::write(
+        root.join("a.TXT"),
+        "before\nhit HIT\nmiddle\nHit\nafter\nx\ny\nhit\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("b.rs"), "hit\n").unwrap();
+    let search = |mut a: Value| {
+        a["kind"] = json!("content");
+        a["query"] = json!("hit");
+        ok(&s, "workspace_search", a)
+    };
+    let r = search(json!({"extensions":[".txt"],"context_lines":1}));
+    assert_eq!(r["matches"].as_array().unwrap().len(), 2, "{r}");
+    assert_eq!(r["matches"][0]["match_lines"], json!([2, 4]));
+    assert_eq!(
+        r["matches"][0]["preview"],
+        "before\nhit HIT\nmiddle\nHit\nafter"
+    );
+    assert_eq!(r["matches"][1]["preview"], "y\nhit");
+    let r = search(json!({"output":"count","extensions":["txt"],"limit":1}));
+    assert_eq!(r["count"], 4);
+    assert_eq!(r["matching_lines"], 3);
+    assert_eq!(r["matched_files"], 1);
+    assert!(r.get("matches").is_none());
+    assert_eq!(search(json!({"output":"count","regex":true}))["count"], 5);
+    let r = search(json!({"output":"files"}));
+    assert_eq!(r["matches"].as_array().unwrap().len(), 2);
+    assert!(r["matches"][0].get("preview").is_none());
+    assert_eq!(search(json!({}))["matches"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        call(
+            &s,
+            "workspace_search",
+            json!({"kind":"content","query":"hit","context_lines":11})
+        )["isError"],
+        true
+    );
+    drop(s);
+    std::fs::remove_dir_all(root).unwrap();
+}
+#[test]
+fn line_edits_use_one_original_version() {
+    let (root, s) = fixture(Mode::Write);
+    let path = root.join("a.txt");
+    let initial = "\u{feff}one\r\ntwo\r\nthree\r\nfour\r\nfive";
+    std::fs::write(&path, initial).unwrap();
+    let prepare = |edits: Value| {
+        let r = call(&s, "workspace_read", json!({"path":"a.txt","end_line":1}));
+        json!({"path":"a.txt","observation_id":r["structuredContent"]["observation_id"],"edits":edits})
+    };
+    let bad = prepare(
+        json!([{"op":"delete","start_line":1,"end_line":3},{"op":"replace","start_line":3,"text":"x"}]),
+    );
+    assert_eq!(call(&s, "workspace_edit", bad)["isError"], true);
+    let invalid = prepare(json!([{"op":"delete","start_line":1},{"op":"delete","start_line":42}]));
+    assert_eq!(call(&s, "workspace_edit", invalid)["isError"], true);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), initial);
+    let edits = prepare(json!([
+        {"op":"delete","start_line":4},
+        {"op":"insert_after","start_line":1,"text":"вставка"},
+        {"op":"replace","start_line":2,"end_line":3,"text":"new"}
+    ]));
+    assert_eq!(
+        call(&s, "workspace_edit", edits.clone())["content"][0]["text"],
+        "File edited"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "\u{feff}one\r\nвставка\r\nnew\r\nfive"
+    );
+    assert_eq!(call(&s, "workspace_edit", edits)["isError"], true);
+    let stale = prepare(json!([{"op":"delete","start_line":1}]));
+    std::fs::write(&path, "changed").unwrap();
+    assert_eq!(call(&s, "workspace_edit", stale)["isError"], true);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "changed");
+    drop(s);
+    std::fs::remove_dir_all(root).unwrap();
+}
+#[test]
+fn partial_read_ranges_and_legacy_response() {
+    let (root, s) = fixture(Mode::Read);
+    let path = root.join("data.txt");
+    let original = "Я🙂A\r\n\r\nthird\nend";
+    std::fs::write(&path, original).unwrap();
+    let read = |mut a: Value| {
+        a["path"] = json!("data.txt");
+        call(&s, "workspace_read", a)
+    };
+    let full = read(json!({}));
+    assert_eq!(full["content"][0]["text"], original);
+    assert!(full["structuredContent"].get("range").is_none());
+    for (args, expected) in [
+        (json!({"end_line":1}), "Я🙂A\r\n"),
+        (json!({"start_line":2,"end_line":3}), "\r\nthird\n"),
+        (json!({"start_line":4}), "end"),
+        (json!({"start_line":5}), ""),
+        (json!({"tail_lines":2}), "third\nend"),
+        (json!({"tail_lines":99}), original),
+        (json!({"start_char":2,"end_char":3}), "🙂A"),
+        (json!({"end_char":2}), "Я🙂"),
+        (json!({"start_char":14,"end_char":90}), "end"),
+        (json!({"start_char":99}), ""),
+    ] {
+        let r = read(args.clone());
+        assert_eq!(r["content"][0]["text"], expected, "{args} {r}");
+        assert_eq!(
+            serde_json::from_str::<Value>(r["content"][1]["text"].as_str().unwrap()).unwrap(),
+            r["structuredContent"]
+        );
+        assert!(r["structuredContent"]["observation_id"].is_string());
+    }
+    for args in [
+        json!({"start_line":0}),
+        json!({"end_line":-1}),
+        json!({"tail_lines":null}),
+        json!({"tail_lines":1,"start_line":1}),
+        json!({"start_char":1,"end_line":3}),
+        json!({"start_line":3,"end_line":2}),
+        json!({"end_char":1.5}),
+        json!({"start_char":"2"}),
+    ] {
+        assert_eq!(read(args)["isError"], true);
+    }
+    std::fs::write(&path, "").unwrap();
+    assert_eq!(
+        read(json!({"tail_lines":2}))["structuredContent"]["range"],
+        json!({"unit":"line","start":null,"end":null,"total":0})
+    );
+    std::fs::write(&path, "one\ntwo\n").unwrap();
+    assert_eq!(read(json!({"tail_lines":1}))["content"][0]["text"], "two\n");
+    std::fs::write(&path, [0xff]).unwrap();
+    assert_eq!(read(json!({"end_line":1}))["isError"], true);
+    std::fs::write(&path, "x".repeat(1024 * 1024 + 1)).unwrap();
+    assert_eq!(read(json!({"end_char":1}))["isError"], true);
+    std::fs::write(&path, "123456789\n".repeat(10_000)).unwrap();
+    let r = read(json!({"start_line":100,"end_line":129}));
+    assert_eq!(r["content"][0]["text"], "123456789\n".repeat(30));
+    assert_eq!(
+        r["structuredContent"]["range"],
+        json!({"unit":"line","start":100,"end":129,"total":10000})
+    );
+    drop(s);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn partial_read_guard_covers_unseen_text() {
+    let (root, s) = fixture(Mode::Write);
+    let path = root.join("data.txt");
+    std::fs::write(&path, "first\nsecond\n").unwrap();
+    let edit = || {
+        let r = call(
+            &s,
+            "workspace_read",
+            json!({"path":"data.txt","tail_lines":1}),
+        );
+        json!({"path":"data.txt","expected":r["content"][0]["text"],"replacement":"done\n",
+            "scope":"fragment","observation_id":r["structuredContent"]["observation_id"]})
+    };
+    let stale = edit();
+    std::fs::write(&path, "changed\nsecond\n").unwrap();
+    assert_eq!(call(&s, "workspace_edit", stale)["isError"], true);
+    let current = edit();
+    assert_eq!(
+        call(&s, "workspace_edit", current.clone())["content"][0]["text"],
+        "File edited"
+    );
+    assert_eq!(call(&s, "workspace_edit", current)["isError"], true);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "changed\ndone\n");
+    drop(s);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn exact_fragment_edits_preserve_bytes_and_consumption() {
     let (root, s) = fixture(Mode::Write);
     let path = root.join("sample.txt");
@@ -981,6 +1286,73 @@ fn extension_file_cycle_and_permissions() {
             .len(),
         4
     );
+    drop(s);
+    std::fs::remove_dir_all(root).unwrap();
+}
+#[test]
+fn smart_wait_file_changes_and_visibility() {
+    let (root, s) = fixture(Mode::Full);
+    let path = root.join("watch.txt");
+    std::fs::write(&path, "a").unwrap();
+    let conditions = json!([
+        {"kind":"file_updated","path":"watch.txt"},
+        {"kind":"file_stable","path":"new.txt","stable_ms":300},
+        {"kind":"exists","path":"new.txt"}
+    ]);
+    let first = ok(
+        &s,
+        "agent_watch",
+        json!({"conditions":conditions,"timeout_ms":0}),
+    );
+    assert_eq!(first["conditions"], json!([false, false, false]));
+    let other = root.join("new.txt");
+    let writer = std::thread::spawn(move || {
+        for i in 1..=4 {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            std::fs::write(&path, vec![b'x'; i + 1]).unwrap();
+            std::fs::write(&other, vec![b'y'; i]).unwrap();
+        }
+        std::time::Instant::now()
+    });
+    let result = ok(
+        &s,
+        "agent_watch",
+        json!({"conditions":conditions,"timeout_ms":3500}),
+    );
+    let written = writer.join().unwrap();
+    assert_eq!(result["conditions"], json!([true, true, true]));
+    assert!(written.elapsed() >= std::time::Duration::from_millis(290));
+    assert_eq!(
+        ok(
+            &s,
+            "agent_watch",
+            json!({"match":"any","conditions":conditions,"timeout_ms":0})
+        )["matched"],
+        true
+    );
+    assert_eq!(
+        call(
+            &s,
+            "agent_watch",
+            json!({"conditions":[{"kind":"file_stable","path":"watch.txt","stable_ms":10001}]})
+        )["isError"],
+        true
+    );
+    s.enable_mode_desktop().unwrap();
+    let title = uuid::Uuid::new_v4().to_string();
+    let absent = ok(
+        &s,
+        "agent_wait",
+        json!({"condition":"window","title":title,"expected":false,"timeout_ms":1500}),
+    );
+    assert_eq!(absent["matched"], true, "{absent}");
+    assert_eq!(absent["details"]["visible"], false);
+    let legacy = ok(
+        &s,
+        "agent_wait",
+        json!({"condition":"window","title":title,"timeout_ms":150}),
+    );
+    assert_eq!(legacy["matched"], false);
     drop(s);
     std::fs::remove_dir_all(root).unwrap();
 }

@@ -86,7 +86,7 @@ impl Wait {
         let wait: Self =
             serde_json::from_value(args.clone()).map_err(|_| "WAIT_INVALID_ARGUMENTS")?;
         let allowed: &[&str] = match (wait.condition, wait.event) {
-            (Mode::Window, _) => &["window_id", "title", "exact"],
+            (Mode::Window, _) => &["window_id", "title", "exact", "expected"],
             (Mode::Text, _) => &["session_id", "text", "exact", "count"],
             (Mode::Element, _) => &[
                 "session_id",

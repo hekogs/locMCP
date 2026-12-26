@@ -123,18 +123,77 @@ pub(super) async fn interact(s: Arc<Shared>, req: Value, id: Value) -> Response 
     };
     rpc_reply(id, result)
 }
-pub(super) async fn session(s: Arc<Shared>, req: Value, id: Value) -> Response {
+async fn session_call(s: &Arc<Shared>, name: String, args: Value) -> Result<Value, String> {
     let state = s.clone();
-    let name = req["params"]["name"].as_str().unwrap().to_owned();
-    let args = req["params"]["arguments"].clone();
-    let result = tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         if !state.active.load(Ordering::Acquire) {
             return Err("Server stopped".into());
         }
         state.terminals.call(&name, args)
     })
     .await
-    .unwrap_or_else(|_| Err("Terminal worker unavailable".into()));
+    .unwrap_or_else(|_| Err("Terminal worker unavailable".into()))
+}
+
+async fn session_result(s: &Arc<Shared>, name: &str, args: Value) -> Result<Value, String> {
+    use tokio::time::{Duration, Instant, sleep_until};
+    let start = name == "terminal_start";
+    let ms = match (name, args.get("wait_ms")) {
+        ("terminal_start" | "terminal_read", Some(v)) => v
+            .as_u64()
+            .filter(|n| *n <= 30_000)
+            .ok_or("wait_ms must be an integer from 0 to 30000")?,
+        _ => 0,
+    };
+    if ms == 0 || (start && (args["visible"] == true || args["interactive"] == true)) {
+        return session_call(s, name.into(), args).await;
+    }
+    let mut launch = if start {
+        session_call(s, name.into(), args.clone()).await?
+    } else {
+        Value::Null
+    };
+    let read = if start {
+        json!({"session_id":launch["session_id"],"room_key":args["room_key"],"offset":0})
+    } else {
+        args
+    };
+    let deadline = Instant::now() + Duration::from_millis(ms);
+    // Sleep outside the shared worker. Each read rechecks session ownership and permissions.
+    loop {
+        let slice = match session_call(s, "terminal_read".into(), read.clone()).await {
+            Ok(v) => v,
+            Err(e) if start => {
+                launch["read_error"] = json!(e);
+                return Ok(launch);
+            }
+            Err(e) => return Err(e),
+        };
+        let complete = slice["eof"] == true && !slice["exit_code"].is_null();
+        let ready = if start {
+            complete || slice["next_offset"].as_u64().is_some_and(|n| n >= 16_384)
+        } else {
+            slice["eof"] == true
+                || !slice["exit_code"].is_null()
+                || slice["output"].as_str().is_some_and(|v| !v.is_empty())
+        };
+        if ready || slice["gap"] == true || slice["capture"] == false || Instant::now() >= deadline
+        {
+            if !start {
+                return Ok(slice);
+            }
+            if let (Some(dst), Value::Object(fields)) = (launch.as_object_mut(), slice) {
+                dst.extend(fields);
+            }
+            return Ok(launch);
+        }
+        sleep_until((Instant::now() + Duration::from_millis(50)).min(deadline)).await;
+    }
+}
+
+pub(super) async fn session(s: Arc<Shared>, req: Value, id: Value) -> Response {
+    let name = req["params"]["name"].as_str().unwrap();
+    let result = session_result(&s, name, req["params"]["arguments"].clone()).await;
     let result = match result {
         Ok(v) => json!({"content":[{"type":"text","text":v.to_string()}]}),
         Err(e) => json!({"content":[{"type":"text","text":e}],"isError":true}),

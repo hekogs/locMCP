@@ -314,6 +314,11 @@ impl Registry {
     pub(crate) fn clear_connection(&mut self) {}
     pub fn task(&mut self, workspace: &Workspace, mode: Mode, args: &Value) -> Result<Value> {
         let op = args["operation"].as_str().unwrap_or("");
+        let compact = args
+            .get("compact")
+            .map(|v| v.as_bool().ok_or("Invalid compact"))
+            .transpose()?
+            .unwrap_or(false);
         if op == "list" && args["room_key"].is_null() {
             return Ok(
                 json!({"tasks":[],"note":"Create or reattach a private room and provide its room_key."}),
@@ -390,6 +395,15 @@ impl Registry {
                     }
                 }
             };
+            if compact && matches!(op,"update"|"checkpoint"|"resume"|"step_update"|"final_review"|"complete") {
+                if op=="step_update" {
+                    result["step_id"]=args["step_id"].clone();
+                    result["step_status"]=args["step_status"].clone();
+                }
+                if let Some(obj)=result.as_object_mut(){
+                    obj.retain(|k,_|matches!(k.as_str(),"id"|"room_id"|"revision"|"status"|"updated_unix"|"step_id"|"step_status"|"final_review"));
+                }
+            }
             result["lifetime"]=json!("workspace_persistent");
             let bytes=if changed{Some(serde_json::to_vec(&state).map_err(|e|e.to_string())?)}else{None};
             Ok((result,bytes))

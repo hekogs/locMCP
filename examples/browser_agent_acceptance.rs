@@ -701,6 +701,34 @@ mod win {
                 "download" => {
                     self.go("/downloads")?;
                     self.wait(json!({"kind":"selector","value":"#download"}), true)?;
+                    self.page_call("browser_download", json!({"operation":"arm"}))?;
+                    let pending = self.page_call(
+                        "browser_download",
+                        json!({"operation":"status","wait_ms":150}),
+                    )?;
+                    check!(
+                        pending["status"] == "awaiting_start" && pending["saved"] == false,
+                        "unexpected pre-click status: {pending}"
+                    );
+                    let before = self.snap("#download")?;
+                    self.act(&before, "Download", json!({}))?;
+                    let ready = self.page_call(
+                        "browser_download",
+                        json!({"operation":"status","wait_ms":5000}),
+                    )?;
+                    check!(
+                        ready["status"] == "ready" && ready["saved"] == false,
+                        "status did not reach ready: {ready}"
+                    );
+                    self.page_call(
+                        "browser_download",
+                        json!({"operation":"finish","path":"qa-wait.txt"}),
+                    )?;
+                    check!(
+                        fs::read(self.root.join("qa-wait.txt")).map_err(err)?
+                            == b"offline acceptance payload\n",
+                        "wrong bytes after status wait"
+                    );
                     let s = self.snap("#download")?;
                     let reference = s["nodes"]
                         .as_array()

@@ -149,6 +149,10 @@ mod discovery {
     }
 
     pub(crate) fn targets() -> Vec<Target> {
+        sample_targets().0
+    }
+
+    pub(crate) fn sample_targets() -> (Vec<Target>, bool) {
         unsafe extern "system" fn visit(hwnd: HWND, data: LPARAM) -> BOOL {
             let out = unsafe { &mut *(data as *mut Vec<Target>) };
             if out.len() >= MAX_WINDOWS {
@@ -160,8 +164,9 @@ mod discovery {
             1
         }
         let mut out = Vec::new();
-        unsafe { EnumWindows(Some(visit), (&mut out as *mut Vec<Target>) as LPARAM) };
-        out
+        let complete =
+            unsafe { EnumWindows(Some(visit), (&mut out as *mut Vec<Target>) as LPARAM) } != 0;
+        (out, complete)
     }
 
     pub(crate) fn target_by_title(title: &str) -> Result<Target, String> {
@@ -282,7 +287,7 @@ mod discovery {
 }
 
 #[cfg(windows)]
-pub(crate) use discovery::{Target, WindowIds, target_by_title, targets};
+pub(crate) use discovery::{Target, WindowIds, sample_targets, target_by_title, targets};
 
 #[cfg(windows)]
 pub fn windows() -> Vec<WindowInfo> {

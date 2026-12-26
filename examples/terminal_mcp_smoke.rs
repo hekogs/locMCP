@@ -37,6 +37,98 @@ fn main() {
     let outside = outside.to_str().unwrap();
     let mode = Arc::new(Mutex::new(Mode::Full));
     let s = LocalServer::start(Workspace::open(&ws).unwrap(), mode.clone()).unwrap();
+    for invalid in [
+        json!(-1),
+        json!(30001),
+        json!(1.5),
+        json!("100"),
+        Value::Null,
+    ] {
+        assert_eq!(
+            tool(
+                &s,
+                "terminal_start",
+                json!({"shell":"cmd","command":"echo invalid","wait_ms":invalid})
+            )["isError"],
+            true
+        );
+    }
+    assert!(
+        ok(&s, "terminal_list", json!({}))["sessions"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    for ms in [None, Some(0)] {
+        let mut args = json!({"shell":"cmd","command":"echo legacy"});
+        if let Some(v) = ms {
+            args["wait_ms"] = json!(v);
+        }
+        let started = ok(&s, "terminal_start", args);
+        assert!(started.get("output").is_none());
+        let id = &started["session_id"];
+        let legacy = wait(&s, id.clone());
+        assert_eq!(
+            ok(&s, "terminal_read", json!({"session_id":id,"wait_ms":0})),
+            legacy
+        );
+        ok(&s, "terminal_close", json!({"session_id":id}));
+    }
+    let quick = ok(
+        &s,
+        "terminal_start",
+        json!({"shell":"cmd","command":"echo quick & exit /b 7","wait_ms":5000}),
+    );
+    assert_eq!(quick["exit_code"], 7, "{quick}");
+    assert_eq!(quick["eof"], true);
+    assert!(quick["output"].as_str().unwrap().contains("quick"));
+    let id = &quick["session_id"];
+    assert_eq!(
+        ok(
+            &s,
+            "terminal_read",
+            json!({"session_id":id,"offset":quick["next_offset"],"wait_ms":5000})
+        )["output"],
+        ""
+    );
+    ok(&s, "terminal_close", json!({"session_id":id}));
+    let pending = ok(
+        &s,
+        "terminal_start",
+        json!({"operation":"echo_input","wait_ms":100}),
+    );
+    assert!(pending["exit_code"].is_null());
+    assert_eq!(pending["eof"], false);
+    let id = &pending["session_id"];
+    assert_eq!(
+        tool(&s, "terminal_read", json!({"session_id":id,"wait_ms":-1}))["isError"],
+        true
+    );
+    let before = std::time::Instant::now();
+    let empty = ok(&s, "terminal_read", json!({"session_id":id,"wait_ms":120}));
+    assert!(before.elapsed() >= Duration::from_millis(110));
+    assert_eq!(empty["output"], "");
+    std::thread::scope(|scope| {
+        let reader = scope.spawn(|| {
+            ok(
+                &s,
+                "terminal_read",
+                json!({"session_id":id,"offset":empty["next_offset"],"wait_ms":5000}),
+            )
+        });
+        std::thread::sleep(Duration::from_millis(150));
+        ok(
+            &s,
+            "terminal_input",
+            json!({"session_id":id,"text":"resume","newline":true}),
+        );
+        let out = reader.join().unwrap();
+        assert!(out["output"].as_str().unwrap().contains("resume"), "{out}");
+    });
+    ok(&s, "terminal_close", json!({"session_id":id}));
+    println!(
+        "Optional terminal waits, legacy responses, timeout, exit code and concurrent input passed."
+    );
     assert_eq!(
         tool(
             &s,
